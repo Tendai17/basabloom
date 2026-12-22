@@ -1,0 +1,63 @@
+# BasaBloom
+
+An installable Zimbabwean freelance marketplace with a React client, Express API and persistent SQLite database. One account can buy and sell. The live database starts empty. Tests create their own temporary databases.
+
+## Start on a computer
+
+Use Node.js 24 LTS. On Windows, extract the folder and run Start-Windows.cmd. From a terminal in the project root, run
+
+```sh
+npm ci
+npm run dev
+```
+
+Open http://127.0.0.1:4173 in a browser on that computer. Keep the process running. Stop with Ctrl+C. After editing client files, rebuild with npm run build. Use npm start to start a previously built copy. No database download or external service is needed for the core marketplace.
+
+SQLite stores users, listings, messages, uploaded files, contracts, reviews, sessions and staff records under DATA_DIR (default .data). Development creates a local signing key there. Keep this directory private. This version has no MongoDB dependency or automatic importer. The source archive contained no prior account database. If you have a separate MongoDB deployment, arrange a migration before switching.
+
+## Marketplace
+
+1. Register and complete Profile. Choose your categories, comma-separated skills, city, optional service suburb, remote preference, availability and matching alerts. Add up to eight portfolio images. Use Workspace to toggle availability.
+2. Publish a service with one to three packages. Prices are whole USD. Each package specifies scope, days and revisions. A different account can request a package. Orders retain the agreed terms after edits.
+3. Clients can post a custom brief or choose Find someone now. Timed requests close at the specified Harare time. On-site requests match available providers in the same city, prioritising the same suburb. Remote requests require remote availability. Matching uses categories and overlapping skills when supplied. Availability is self-reported. No GPS tracking or calendar sync is used. Keep precise addresses out of public listings.
+4. Compare offers on the brief and open an offer to accept. Only one offer can win. Timed delivery deadlines run from the scheduled start. For service orders, the provider accepts. Messages and order notifications update via server-sent events, with periodic refresh as a fallback.
+5. Deliver notes, secure links, an image or a PDF up to 5 MB. Only the parties to an order can access its private delivery files. Images are re-encoded. PDFs are downloads and need malware screening before opening. Clients can request revisions, approve and leave one review. Use the order to raise a dispute. Moderators can resume or cancel work and record the reason. They cannot reverse a transfer.
+6. Payment records include a CSV export. A client can record payment made directly to a provider, then the provider checks their own account and confirms receipt. These statements do not move money. Paynow is a separate checkout path for configured providers.
+
+## Install on a phone
+
+Deploy on an HTTPS domain using the server instructions below. A phone cannot reach a computer's loopback address. Open the domain on the phone. Choose Install app in the footer or use the browser's install menu. In iPhone Safari use Share → Add to Home Screen. Availability depends on browser and OS.
+
+The service worker caches the interface, fonts, icons and artwork. The device keeps up to 60 recent public listing summaries for 24 hours. Private API responses and uploaded files are excluded from the offline cache. Offline reads may be stale. Reconnect to submit changes, sign in or refresh work. Clear site data to erase local copies.
+
+## Single-server deployment
+
+Use one Node 24 process and a persistent local disk. Static hosting alone cannot run this project. Build with npm ci and npm run build. Start with npm start. A Dockerfile is included. If using Docker, mount a named volume at /app/.data and keep it across releases. The node user needs write permission. Never expose the database directory over HTTP. Run the service behind an HTTPS reverse proxy. Forward the original host, support unbuffered event streams at /api/events and allow 8 MB JSON requests. Check GET /healthz for database readiness and GET /api/state for the catalogue.
+
+Use .env.example as a reference. Keep values in a host secret manager or a private .env file outside version control.
+
+- Set NODE_ENV=production, HOST=0.0.0.0, PORT to the internal port, ORIGIN to the public HTTPS origin without a trailing slash, and JWT_SECRET to a stable random secret of at least 32 characters. Set TRUST_PROXY=1 only behind one trusted proxy that overwrites forwarded headers.
+- Register an operator. Get the account ID from Profile → Account ID and verification. Verify ownership independently and set ADMIN_ID to that ID. Restart and open Workspace → Moderation. Review reported content, dispute decisions, profile requests and the staff audit trail. A checked badge represents manual review. Validate qualifications independently for regulated services.
+- For email verification, recovery and optional activity alerts, configure SMTP_HOST, SMTP_PORT (587 with STARTTLS or 465 with TLS), SMTP_USER, SMTP_PASS, MAIL_FROM and ORIGIN. Test actual delivery. Recovery links expire after 30 minutes and reset revokes sessions.
+- For device push run npm run keys privately once. Set VAPID_PUBLIC, VAPID_PRIVATE and VAPID_CONTACT with a real operations contact. Keep the keys stable across releases. Enable notifications in Profile. On iOS use a supported installed Home Screen app. In-app alerts work independently.
+- Run npm run backup -- /private/path/new-name.sqlite to take a consistent snapshot. Use a new path each time. Store backups encrypted off-host, protect signing keys separately and practise restoring. Stop the server and restore a verified snapshot as bloom.sqlite in a fresh data directory before starting. Avoid mixing a backup with older WAL files.
+
+## Paynow Zimbabwe and fees
+
+Use approved USD Paynow integrations that settle to the respective providers. Confirm that your merchant agreement permits the arrangement. Configure PAYNOW_MERCHANTS as a private JSON object mapping each provider account ID to its integration id and key, as shown in .env.example. Do not place credentials in profiles, chat or the client bundle. The server needs HTTPS access to www.paynow.co.zw and public callbacks at /paynow/result/:orderId.
+
+After acceptance, a client can start hosted checkout. The server uses the stored order amount, verifies the signed initiation response and saves the checkout and poll URLs. A callback triggers a fresh signed status inquiry. The client or provider can also choose Check payment status. The order reference and amount must match. Returning to the site alone never confirms payment. Keep the merchant configuration stable for outstanding orders. Investigate pending transactions through the merchant account before attempting any separate payment. Test the complete flow with the gateway before accepting live payments. BasaBloom does not hold funds or offer escrow, automated payouts or refunds.
+
+Commission defaults to zero. After commercial and legal approval, set COMMISSION_PERCENT=10 and configure ADMIN_ID to invoice providers separately on completed orders. Each order snapshots its fee rate. Staff record externally received fees in Moderation. No automatic deduction occurs.
+
+## Verification and operating limits
+
+Run npm test for the API, payment protocol and restart tests. For browser coverage install Chromium using npx playwright install chromium and set BROWSER_TEST=1 before npm test. BROWSER_PATH can point to a system Chromium. On Linux with Chromium installed, run
+
+```sh
+BROWSER_PATH=/usr/bin/chromium npm run test:browser
+```
+
+The browser suite covers mobile publishing, editing, timed matching, offline reload and multi-account delivery. Payment tests use signed fixtures with no live transfer. Test SMTP, device push, the payment gateway and supported physical devices with your deployment settings. Before public onboarding, establish support staffing, identity checks, privacy and dispute terms, upload scanning, backups, monitoring and local compliance. The API returns the catalogue and current user's history together. Plan pagination, dedicated file storage and delivery queues before large-scale use.
+
+The original upload credited Zuhed Shaikh (2023). The hero portrait is generated brand artwork and does not represent a registered provider. Fonts and interface icons come from the packages listed in package.json.
