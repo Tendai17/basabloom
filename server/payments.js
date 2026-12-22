@@ -76,7 +76,7 @@ export function payments(app, api, notify) {
   const limit = rateLimit({ windowMs: 60000, limit: 30 });
   const busy = new Set();
   api.post("/checkout/:id", limit, async ({ params, me }, res) => {
-    const o = Order.get(params.id);
+    const o = await Order.get(params.id);
     check(o?.buyerID === me._id, "Only the client can check out", 403);
     check(
       ["Active", "Revision", "Delivered", "Completed"].includes(o.status) &&
@@ -107,7 +107,7 @@ export function payments(app, api, notify) {
         "Could not validate Paynow checkout",
         502,
       );
-      const latest = Order.get(o._id);
+      const latest = await Order.get(o._id);
       check(
         latest.paid === "Unrecorded" && latest.status === o.status,
         "Order changed. Please refresh.",
@@ -119,7 +119,7 @@ export function payments(app, api, notify) {
         checkout: result.redirectUrl,
         poll: result.pollUrl,
       };
-      Order.save(latest);
+      await Order.save(latest);
       res.json({ checkout: result.redirectUrl });
     } finally {
       busy.delete(o._id);
@@ -127,7 +127,7 @@ export function payments(app, api, notify) {
   });
   // Notifications only trigger a fresh signed inquiry at the stored Paynow URL.
   async function refresh(id) {
-    const o = Order.get(id);
+    const o = await Order.get(id);
     check(o?.gateway, "Checkout unavailable", 404);
     const client = gateway(o);
     const raw = await post(o.gateway.poll);
@@ -142,7 +142,7 @@ export function payments(app, api, notify) {
       "Could not verify payment",
       502,
     );
-    const latest = Order.get(id);
+    const latest = await Order.get(id);
     if (
       latest.gateway?.reference !== o.gateway.reference ||
       latest.paid !== o.paid ||
@@ -156,12 +156,12 @@ export function payments(app, api, notify) {
     if (paid === "Unrecorded") delete latest.gateway;
     const action = paid === "Unrecorded" ? "Paynow checkout cancelled" : paid;
     latest.history.push({ _id: newId(), by: "Paynow", action, at: new Date() });
-    Order.save(latest);
+    await Order.save(latest);
     for (const user of [latest.buyerID, latest.sellerID])
       await notify(user, action + " • " + latest.title, "/order/" + id);
   }
   api.post("/payment/:id", limit, async ({ me, params }, res) => {
-    const o = Order.get(params.id);
+    const o = await Order.get(params.id);
     check(
       o && [o.buyerID, o.sellerID].includes(me._id),
       "Order unavailable",

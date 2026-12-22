@@ -1,5 +1,13 @@
 import { registerMail, mailReady, sendAlert } from "./mail.js";
-import { Audit, db, newId, directory, transaction, expire } from "./models.js";
+import {
+  postgres,
+  Audit,
+  db,
+  newId,
+  directory,
+  transaction,
+  expire,
+} from "./models.js";
 import express from "express";
 import { payments, publicOrder } from "./payments.js";
 import compression from "compression";
@@ -29,7 +37,7 @@ if (env.COMMISSION_PERCENT === "10" && !env.ADMIN_ID)
   throw Error("Set ADMIN_ID to manage provider fees");
 if (env.MONGODB_URI)
   throw Error(
-    "This release uses SQLite. Migrate data before switching databases.",
+    "This release supports SQLite or PostgreSQL. Migrate data before switching databases.",
   );
 if (!secret) {
   const path = resolve(directory, "key");
@@ -40,8 +48,11 @@ if (!secret) {
     });
   secret = readFileSync(path, "utf8");
 }
-expire();
-setInterval(expire, 3600000).unref();
+await expire();
+setInterval(
+  () => expire().catch(() => console.error("Session cleanup failed")),
+  3600000,
+).unref();
 const vapid =
   env.VAPID_PUBLIC && env.VAPID_PRIVATE && env.VAPID_CONTACT
     ? env.VAPID_PUBLIC
@@ -56,18 +67,23 @@ function signal(user) {
 }
 async function notify(user, text, path) {
   sendAlert(user).catch(() => console.error("Email alert failed"));
-  const n = Notice.create({ user, text, path, seen: false });
+  const n = await Notice.create({ user, text, path, seen: false });
   signal(user);
   if (vapid)
-    for (const d of db.prepare("SELECT * FROM devices WHERE user=?").all(user))
+    for (const d of await db.all(
+      `SELECT * FROM basabloom.devices WHERE "user"=?`,
+      user,
+    ))
       push
         .sendNotification(
           { endpoint: d.endpoint, keys: JSON.parse(d.keys) },
           JSON.stringify({ id: n._id }),
         )
-        .catch((e) => {
+        .catch(async (e) => {
           if ([404, 410].includes(e.statusCode))
-            db.prepare("DELETE FROM devices WHERE endpoint=?").run(d.endpoint);
+            await db
+              .run(`DELETE FROM basabloom.devices WHERE endpoint=?`, d.endpoint)
+              .catch(() => console.error("Device cleanup failed"));
         });
 }
 const app = express(),
@@ -113,11 +129,14 @@ api.use(async (req, res, next) => {
   } catch {}
   if (
     claims &&
-    db
-      .prepare("SELECT 1 FROM sessions WHERE sid=? AND user=? AND end>?")
-      .get(claims.sid, claims.sub, Date.now())
+    (await db.get(
+      `SELECT 1 FROM basabloom.sessions WHERE sid=? AND "user"=? AND "end">?`,
+      claims.sid,
+      claims.sub,
+      Date.now(),
+    ))
   ) {
-    const user = User.get(claims.sub);
+    const user = await User.get(claims.sub);
     if (user && !user.disabled) req.me = user;
     req.sid = claims.sid;
     req.admin = !!req.me && env.ADMIN_ID === req.me._id;
@@ -139,7 +158,7 @@ api.post(
     );
     let u;
     if (b.register === true) {
-      u = User.create({
+      u = await User.create({
         skills: [],
         categories: [],
         blocked: [],
@@ -154,19 +173,20 @@ api.post(
         available: false,
       });
     } else {
-      [u] = User.list("doc->>'email'=?", email);
+      [u] = await User.list("doc->>'email'=?", email);
       check(
         u &&
           !u.disabled &&
           (await bcrypt.compare(b.password, u.password)) &&
-          User.get(u._id).password === u.password,
+          (await User.get(u._id)).password === u.password,
         "Sign-in failed",
         401,
       );
     }
     const sid = randomUUID(),
       maxAge = 7 * 86400000;
-    db.prepare("INSERT INTO sessions VALUES(?,?,?)").run(
+    await db.run(
+      `INSERT INTO basabloom.sessions VALUES(?,?,?)`,
       sid,
       u._id,
       Date.now() + maxAge,
@@ -221,15 +241,21 @@ const publicUser = ({
   available,
   remote,
 });
-api.get("/state", (req, res) => {
+api.get("/state", async (req, res) => {
   const me = req.me,
     id = me?._id;
   const all = new Map(
-    User.list("coalesce(doc->>'disabled',0)=0").map((u) => [u._id, u]),
+    (
+      await User.list(
+        "coalesce(CAST(doc->>'disabled' AS TEXT),'false') NOT IN ('1','true')",
+      )
+    ).map((u) => [u._id, u]),
   );
   const users = [...all.values()].map(publicUser);
-  const listings = Listing.list(
-    "coalesce(doc->>'hidden',0)=0 ORDER BY rowid DESC",
+  const listings = (
+    await Listing.list(
+      "coalesce(CAST(doc->>'hidden' AS TEXT),'false') NOT IN ('1','true') ORDER BY rowid DESC",
+    )
   )
     .filter((l) => all.has(l.userID) && (l.userID === id || active(l)))
     .map((l) => ({
@@ -242,8 +268,8 @@ api.get("/state", (req, res) => {
           ? fit(me, l)
           : null,
     }));
-  const reviews = Order.list(
-    "doc->>'status'='Completed' AND doc->'review' IS NOT NULL",
+  const reviews = (
+    await Order.list("doc->>'status'='Completed' AND doc->'review' IS NOT NULL")
   ).map(({ _id, sellerID, gigID, review, createdAt }) => ({
     _id,
     sellerID,
@@ -282,48 +308,67 @@ api.get("/state", (req, res) => {
     Object.assign(data, {
       me: safe,
       admin: req.admin,
-      orders: Order.list(
-        "doc->>'buyerID'=? OR doc->>'sellerID'=? ORDER BY doc->>'updatedAt' DESC",
-        id,
-        id,
+      orders: (
+        await Order.list(
+          "doc->>'buyerID'=? OR doc->>'sellerID'=? ORDER BY doc->>'updatedAt' DESC",
+          id,
+          id,
+        )
       ).map((o) => publicOrder(o, id)),
-      notices: Notice.list("doc->>'user'=? ORDER BY rowid DESC LIMIT 100", id),
-      messages: Message.list(
+      notices: await Notice.list(
+        "doc->>'user'=? ORDER BY rowid DESC LIMIT 100",
+        id,
+      ),
+      messages: await Message.list(
         "doc->>'userID'=? OR doc->>'to'=? ORDER BY rowid",
         id,
         id,
       ),
     });
     if (req.admin) {
-      data.reports = Report.list("coalesce(doc->>'closed',0)=0");
+      data.reports = await Report.list(
+        "coalesce(CAST(doc->>'closed' AS TEXT),'false') NOT IN ('1','true')",
+      );
       data.staff = {
-        verification: User.list("doc->>'verificationPending'=1").map(
-          ({ _id, username }) => ({ _id, username }),
-        ),
-        fees: Order.list(
-          "doc->>'commission'>0 AND doc->>'status'='Completed'",
+        verification: (
+          await User.list(
+            "CAST(doc->>'verificationPending' AS TEXT) IN ('1','true')",
+          )
+        ).map(({ _id, username }) => ({ _id, username })),
+        fees: (
+          await Order.list(
+            "CAST(doc->>'commission' AS INTEGER)>0 AND doc->>'status'='Completed'",
+          )
         ).map(({ _id, sellerID, price, commission, settledAt }) => ({
           _id,
           sellerID,
           amount: (price * commission) / 100,
           settledAt,
         })),
-        audit: Audit.list("1 ORDER BY rowid DESC LIMIT 60"),
-        suspended: User.list("doc->>'disabled'=1").map(({ _id, username }) => ({
+        audit: await Audit.list("TRUE ORDER BY rowid DESC LIMIT 60"),
+        suspended: (
+          await User.list("CAST(doc->>'disabled' AS TEXT) IN ('1','true')")
+        ).map(({ _id, username }) => ({
           _id,
           username,
         })),
-        hidden: Listing.list("doc->>'hidden'=1").map(({ _id, title }) => ({
+        hidden: (
+          await Listing.list("CAST(doc->>'hidden' AS TEXT) IN ('1','true')")
+        ).map(({ _id, title }) => ({
           _id,
           title,
         })),
-        orders: db.prepare("SELECT count(*) n FROM orders").get().n,
-        completed: db
-          .prepare(
-            "SELECT count(*) n FROM orders WHERE doc->>'status'='Completed'",
+        orders: (
+          await db.get(
+            `SELECT CAST(count(*) AS INTEGER) n FROM basabloom.orders`,
           )
-          .get().n,
-        disputes: Order.list("doc->>'status'='Disputed'").map(
+        ).n,
+        completed: (
+          await db.get(
+            `SELECT CAST(count(*) AS INTEGER) n FROM basabloom.orders WHERE doc->>'status'='Completed'`,
+          )
+        ).n,
+        disputes: (await Order.list("doc->>'status'='Disputed'")).map(
           ({ _id, title, price, scope, buyerID, sellerID, status }) => ({
             _id,
             title,
@@ -339,12 +384,15 @@ api.get("/state", (req, res) => {
   }
   res.json(data);
 });
-api.get("/assets/:id", (req, res) => {
-  const a = db.prepare("SELECT * FROM files WHERE id=?").get(req.params.id);
+api.get("/assets/:id", async (req, res) => {
+  const a = await db.get(
+    `SELECT * FROM basabloom.files WHERE id=?`,
+    req.params.id,
+  );
   check(a, "File not found", 404);
   if (a.privateOrder)
     check(
-      req.me && participant(Order.get(a.privateOrder), req.me._id),
+      req.me && participant(await Order.get(a.privateOrder), req.me._id),
       "Private file",
       403,
     );
@@ -356,7 +404,7 @@ api.use((req, res, next) => {
   check(req.me, "Sign in to continue", 401);
   next();
 });
-api.get("/events", (req, res) => {
+api.get("/events", async (req, res) => {
   const id = req.me._id;
   const group = streams.get(id) || new Set();
   check(group.size < 5, "Too many live connections", 429);
@@ -368,11 +416,15 @@ api.get("/events", (req, res) => {
     "Cache-Control": "private, no-cache, no-transform",
   });
   res.write("retry: 5000\n\n");
-  const timer = setInterval(() => {
+  const timer = setInterval(async () => {
     if (
-      !db
-        .prepare("SELECT 1 FROM sessions WHERE sid=? AND end>?")
-        .get(req.sid, Date.now())
+      !(await db
+        .get(
+          `SELECT 1 FROM basabloom.sessions WHERE sid=? AND "end">?`,
+          req.sid,
+          Date.now(),
+        )
+        .catch(() => null))
     )
       return res.end();
     res.write(": keepalive\n\n");
@@ -383,15 +435,16 @@ api.get("/events", (req, res) => {
     if (!group.size) streams.delete(id);
   });
 });
-api.post("/availability", ({ me, body }, res) => {
+api.post("/availability", async ({ me, body }, res) => {
   me.available = body.available === true;
-  User.save(me);
+  await User.save(me);
   res.json({});
 });
-api.post("/logout", (req, res) => {
-  db.prepare("DELETE FROM sessions WHERE sid=?").run(req.sid);
+api.post("/logout", async (req, res) => {
+  await db.run(`DELETE FROM basabloom.sessions WHERE sid=?`, req.sid);
   if (typeof req.body.endpoint === "string")
-    db.prepare("DELETE FROM devices WHERE user=? AND endpoint=?").run(
+    await db.run(
+      `DELETE FROM basabloom.devices WHERE "user"=? AND endpoint=?`,
       req.me._id,
       req.body.endpoint,
     );
@@ -410,12 +463,19 @@ api.post("/password", async ({ me, sid, body }, res) => {
     "Choose 10–72 bytes",
   );
   const next = await bcrypt.hash(body.next, 12);
-  const user = User.get(me._id);
+  const user = await User.get(me._id);
   check(user.password === me.password, "Sign in again", 401);
   user.password = next;
-  User.save(user);
-  db.prepare("DELETE FROM tokens WHERE user=? AND type='reset'").run(me._id);
-  db.prepare("DELETE FROM sessions WHERE user=? AND sid<>?").run(me._id, sid);
+  await User.save(user);
+  await db.run(
+    `DELETE FROM basabloom.tokens WHERE "user"=? AND type='reset'`,
+    me._id,
+  );
+  await db.run(
+    `DELETE FROM basabloom.sessions WHERE "user"=? AND sid<>?`,
+    me._id,
+    sid,
+  );
   res.json({});
 });
 api.post("/device", async (req, res) => {
@@ -429,12 +489,14 @@ api.post("/device", async (req, res) => {
     "Unsupported push service",
   );
   if (remove)
-    db.prepare("DELETE FROM devices WHERE user=? AND endpoint=?").run(
+    await db.run(
+      `DELETE FROM basabloom.devices WHERE "user"=? AND endpoint=?`,
       req.me._id,
       endpoint,
     );
   else
-    db.prepare("INSERT OR REPLACE INTO devices VALUES(?,?,?)").run(
+    await db.run(
+      `INSERT INTO basabloom.devices VALUES(?,?,?) ON CONFLICT(endpoint) DO UPDATE SET "user"=excluded."user", keys=excluded.keys`,
       endpoint,
       req.me._id,
       JSON.stringify({
@@ -446,9 +508,10 @@ api.post("/device", async (req, res) => {
 });
 async function asset(user, base, privateOrder) {
   if (!base) return "";
-  function store(data, mime) {
+  async function store(data, mime) {
     const id = newId();
-    db.prepare("INSERT INTO files VALUES(?,?,?,?,?)").run(
+    await db.run(
+      `INSERT INTO basabloom.files VALUES(?,?,?,?,?)`,
       id,
       user,
       privateOrder || null,
@@ -493,7 +556,8 @@ api.post("/portfolio", async ({ me, body: b }, res) => {
     const item = me.portfolio.find((i) => i._id === b.remove);
     check(item, "Portfolio item unavailable");
     me.portfolio = me.portfolio.filter((i) => i !== item);
-    db.prepare("DELETE FROM files WHERE id=? AND owner=?").run(
+    await db.run(
+      `DELETE FROM basabloom.files WHERE id=? AND owner=?`,
       item.image,
       me._id,
     );
@@ -502,22 +566,22 @@ api.post("/portfolio", async ({ me, body: b }, res) => {
     const title = str(b.title, 2, 90),
       description = str(b.description, 1, 320);
     const image = await asset(me._id, b.image);
-    me = User.get(me._id);
+    me = await User.get(me._id);
     check(me.portfolio.length < 8, "Limit of eight portfolio pieces");
     me.portfolio.push({ _id: newId(), title, description, image });
   }
-  User.save(me);
+  await User.save(me);
   res.json({});
 });
-function preference(me, key, id, add) {
+async function preference(me, key, id, add) {
   me[key] = me[key].filter((i) => i !== id);
   if (add) me[key].push(id);
-  User.save(me);
+  await User.save(me);
 }
-api.post("/block", ({ me, body: b }, res) => {
+api.post("/block", async ({ me, body: b }, res) => {
   const id = str(b.id, 24, 24);
-  check(id !== me._id && User.get(id));
-  preference(me, "blocked", id, b.block);
+  check(id !== me._id && (await User.get(id)));
+  await preference(me, "blocked", id, b.block);
   res.json({});
 });
 api.post("/profile", async ({ body: b, me }, res) => {
@@ -526,7 +590,7 @@ api.post("/profile", async ({ body: b, me }, res) => {
       b.categories.every((c) => categories.includes(c)),
   );
   const image = await asset(me._id, b.image);
-  me = User.get(me._id);
+  me = await User.get(me._id);
   if (me.username !== str(b.username, 2, 50)) {
     me.verified = false;
     me.verificationPending = false;
@@ -544,7 +608,7 @@ api.post("/profile", async ({ body: b, me }, res) => {
     emailAlerts: !!(b.emailAlerts && me.emailConfirmed),
   });
   if (image) me.image = image;
-  User.save(me);
+  await User.save(me);
   res.json({});
 });
 api.post("/listing", async ({ body: b, me }, res) => {
@@ -598,19 +662,19 @@ api.post("/listing", async ({ body: b, me }, res) => {
   if (b.cover) data.cover = await asset(me._id, b.cover);
   if (b.edit) {
     check(b.kind === "service", "Only service packages can be edited");
-    const l = Listing.get(str(b.edit, 24, 24));
+    const l = await Listing.get(str(b.edit, 24, 24));
     check(
       l && l.kind === "service" && l.userID === me._id && !l.hidden,
       "Service unavailable",
       404,
     );
-    Listing.save({ ...l, ...data, open: l.open });
+    await Listing.save({ ...l, ...data, open: l.open });
     return res.json({ id: l._id });
   }
-  const l = Listing.create(data);
+  const l = await Listing.create(data);
   if (l.kind === "request") {
-    for (const u of User.list(
-      "doc->>'available'=1 AND doc->>'alerts'=1 AND coalesce(doc->>'disabled',0)=0",
+    for (const u of await User.list(
+      "CAST(doc->>'available' AS TEXT) IN ('1','true') AND CAST(doc->>'alerts' AS TEXT) IN ('1','true') AND coalesce(CAST(doc->>'disabled' AS TEXT),'false') NOT IN ('1','true')",
     )) {
       const m = fit(u, l);
       if (
@@ -632,7 +696,7 @@ api.post("/listing", async ({ body: b, me }, res) => {
   res.json({ id: l._id });
 });
 api.post("/listing/:id/toggle", async ({ params, me, body }, res) => {
-  const l = Listing.get(params.id);
+  const l = await Listing.get(params.id);
   check(
     l && l.userID === me._id && !l.awarded && !l.hidden,
     "This listing cannot be changed",
@@ -640,22 +704,22 @@ api.post("/listing/:id/toggle", async ({ params, me, body }, res) => {
   );
   l.open = body.open === true;
   check(!l.open || active(l), "This brief has expired");
-  Listing.save(l);
+  await Listing.save(l);
   res.json({});
 });
-api.post("/save/:id", ({ params, me, body }, res) => {
-  check(Listing.get(params.id), "Missing listing", 404);
-  preference(me, "saved", params.id, body.save);
+api.post("/save/:id", async ({ params, me, body }, res) => {
+  check(await Listing.get(params.id), "Missing listing", 404);
+  await preference(me, "saved", params.id, body.save);
   res.json({});
 });
 api.post("/message", async ({ body: b, me }, res) => {
   const to = str(b.to, 24, 24);
   check(
-    to !== me._id && allowed(me, User.get(to)),
+    to !== me._id && allowed(me, await User.get(to)),
     "Messaging unavailable",
     403,
   );
-  Message.create({
+  await Message.create({
     to,
     thread: [me._id, to].sort().join(":"),
     userID: me._id,
@@ -665,9 +729,12 @@ api.post("/message", async ({ body: b, me }, res) => {
   res.json({});
 });
 api.post("/seen", async ({ me }, res) => {
-  db.prepare(
-    "UPDATE notices SET doc=json_set(doc,'$.seen',json('true')) WHERE doc->>'user'=?",
-  ).run(me._id);
+  await db.run(
+    postgres
+      ? "UPDATE basabloom.notices SET doc=jsonb_set(doc,'{seen}','true'::jsonb) WHERE doc->>'user'=?"
+      : "UPDATE basabloom.notices SET doc=json_set(doc,'$.seen',json('true')) WHERE doc->>'user'=?",
+    me._id,
+  );
   res.json({});
 });
 api.post("/report", async ({ me, body }, res) => {
@@ -675,7 +742,7 @@ api.post("/report", async ({ me, body }, res) => {
     /^(item|person)\/[a-f0-9]{24}$/.test(body.target),
     "Invalid report target",
   );
-  Report.create({
+  await Report.create({
     user: me._id,
     target: str(body.target),
     reason: str(body.reason, 5, 800),
@@ -692,7 +759,7 @@ api.post("/verification", async ({ me }, res) => {
     "Complete your profile with a category and a bio of 15 or more characters",
   );
   me.verificationPending = true;
-  User.save(me);
+  await User.save(me);
   await notify(
     env.ADMIN_ID,
     "Profile review requested • " + me.username,
@@ -704,24 +771,24 @@ api.post("/admin", async ({ admin, body: b }, res) => {
   check(admin, "Staff only", 403);
   const id = str(b.id, 24, 24);
   if (b.action === "settle") {
-    const order = Order.get(id);
+    const order = await Order.get(id);
     check(
       order?.status === "Completed" && order.commission && !order.settledAt,
       "No outstanding fee",
       409,
     );
     order.settledAt = new Date();
-    Order.save(order);
+    await Order.save(order);
     await notify(
       order.sellerID,
       "Provider fee recorded as paid",
       "/order/" + id,
     );
   } else if (b.action === "resolve") {
-    const report = Report.get(id);
+    const report = await Report.get(id);
     check(report && !report.closed, "Report unavailable", 404);
     if (report.target.startsWith("order/")) {
-      const order = Order.get(report.target.slice(6));
+      const order = await Order.get(report.target.slice(6));
       check(order?.status === "Disputed", "Order unavailable", 409);
       order.status = b.cancel ? "Cancelled" : "Active";
       order.history.push({
@@ -731,20 +798,20 @@ api.post("/admin", async ({ admin, body: b }, res) => {
         text: str(b.text, 5, 800),
         at: new Date(),
       });
-      Order.save(order);
+      await Order.save(order);
       for (const uid of [order.buyerID, order.sellerID])
-        notify(uid, "Dispute reviewed", "/order/" + order._id);
+        await notify(uid, "Dispute reviewed", "/order/" + order._id);
     }
     report.closed = true;
-    Report.save(report);
+    await Report.save(report);
   } else if (["hide", "unhide"].includes(b.action)) {
-    const listing = Listing.get(id);
+    const listing = await Listing.get(id);
     check(listing, "Listing unavailable", 404);
     listing.hidden = b.action === "hide";
     listing.open = false;
-    Listing.save(listing);
+    await Listing.save(listing);
   } else {
-    const user = User.get(id);
+    const user = await User.get(id);
     check(
       user && ["verify", "unverify", "restore", "suspend"].includes(b.action),
     );
@@ -760,21 +827,21 @@ api.post("/admin", async ({ admin, body: b }, res) => {
       check(id !== env.ADMIN_ID);
       user.disabled = b.action === "suspend";
       if (user.disabled)
-        db.prepare("DELETE FROM sessions WHERE user=?").run(id);
+        await db.run(`DELETE FROM basabloom.sessions WHERE "user"=?`, id);
     }
-    User.save(user);
+    await User.save(user);
   }
-  Audit.create({ actor: env.ADMIN_ID, action: b.action, target: id });
+  await Audit.create({ actor: env.ADMIN_ID, action: b.action, target: id });
   res.json({});
 });
 payments(app, api, notify);
 api.post("/order", async ({ body: b, me }, res) => {
   const receipt = me._id + ":" + str(b.key, 8, 80);
-  const [existing] = Order.list("doc->>'receipt'=?", receipt);
+  const [existing] = await Order.list("doc->>'receipt'=?", receipt);
   if (existing) return res.json({ id: existing._id });
-  const l = Listing.get(str(b.listing, 24, 24));
+  const l = await Listing.get(str(b.listing, 24, 24));
   check(active(l) && l.userID !== me._id, "Listing unavailable", 409);
-  check(allowed(me, User.get(l.userID)), "New orders unavailable", 403);
+  check(allowed(me, await User.get(l.userID)), "New orders unavailable", 403);
   if (l.urgent)
     check(
       fit(me, l),
@@ -783,10 +850,12 @@ api.post("/order", async ({ body: b, me }, res) => {
     );
   if (l.kind === "request")
     check(
-      !Order.list(
-        "doc->>'gigID'=? AND doc->>'sellerID'=? AND doc->>'status'='Pending'",
-        l._id,
-        me._id,
+      !(
+        await Order.list(
+          "doc->>'gigID'=? AND doc->>'sellerID'=? AND doc->>'status'='Pending'",
+          l._id,
+          me._id,
+        )
       ).length,
       "You already sent an offer",
       409,
@@ -802,32 +871,40 @@ api.post("/order", async ({ body: b, me }, res) => {
     (service ? p.title + " • " + p.shortDesc : l.description) +
     "\n" +
     str(b.scope, 5, 2500);
-  const o = Order.create({
-    commission: env.COMMISSION_PERCENT === "10" ? 10 : 0,
-    used: 0,
-    paid: "Unrecorded",
-    start: l.start,
-    area: l.area,
-    city: l.city,
-    remote: l.remote,
-    offer: service ? undefined : str(b.scope, 5, 2500),
-    receipt,
-    gigID: l._id,
-    kind: l.kind,
-    title: l.title,
-    buyerID,
-    sellerID,
-    ...quote(p),
-    scope,
-    status: "Pending",
-    history: [
-      {
-        _id: newId(),
-        by: me._id,
-        action: service ? "Order requested" : "Proposal sent",
-        at: new Date(),
-      },
-    ],
+  const o = await transaction(async () => {
+    const current = await Listing.get(l._id, true);
+    check(
+      active(current) && current.updatedAt === l.updatedAt,
+      "Listing changed. Refresh and try again.",
+      409,
+    );
+    return Order.create({
+      commission: env.COMMISSION_PERCENT === "10" ? 10 : 0,
+      used: 0,
+      paid: "Unrecorded",
+      start: l.start,
+      area: l.area,
+      city: l.city,
+      remote: l.remote,
+      offer: service ? undefined : str(b.scope, 5, 2500),
+      receipt,
+      gigID: l._id,
+      kind: l.kind,
+      title: l.title,
+      buyerID,
+      sellerID,
+      ...quote(p),
+      scope,
+      status: "Pending",
+      history: [
+        {
+          _id: newId(),
+          by: me._id,
+          action: service ? "Order requested" : "Proposal sent",
+          at: new Date(),
+        },
+      ],
+    });
   });
   await notify(
     l.userID,
@@ -837,7 +914,7 @@ api.post("/order", async ({ body: b, me }, res) => {
   res.json({ id: o._id });
 });
 api.post("/order/:id", async ({ body: b, params, me }, res) => {
-  const o = Order.get(params.id);
+  const o = await Order.get(params.id);
   check(participant(o, me._id), "Order unavailable", 404);
   const buyer = o.buyerID === me._id,
     recipient = o.kind === "service" ? !buyer : buyer;
@@ -849,11 +926,11 @@ api.post("/order/:id", async ({ body: b, params, me }, res) => {
   if (a === "Accept" && s === "Pending" && recipient) {
     if (!buyer && o.commission)
       check(b.acceptFee, "Please accept the provider fee");
-    const l = Listing.get(o.gigID),
-      seller = User.get(o.sellerID);
+    const l = await Listing.get(o.gigID),
+      seller = await User.get(o.sellerID);
     check(
       active(l) &&
-        allowed(seller, User.get(o.buyerID)) &&
+        allowed(seller, await User.get(o.buyerID)) &&
         (!l.urgent || fit(seller, l)),
       "Listing or provider unavailable",
       409,
@@ -901,8 +978,8 @@ api.post("/order/:id", async ({ body: b, params, me }, res) => {
       description: str(text, 5, 800),
     };
   } else check(false, "Action unavailable. Refresh the order.", 409);
-  transaction(() => {
-    const current = Order.get(o._id);
+  await transaction(async () => {
+    const current = await Order.get(o._id);
     check(
       current.updatedAt === o.updatedAt &&
         current.status === o.status &&
@@ -911,19 +988,19 @@ api.post("/order/:id", async ({ body: b, params, me }, res) => {
       409,
     );
     if (a === "Accept" && o.kind === "request") {
-      const l = Listing.get(o.gigID);
+      const l = await Listing.get(o.gigID, true);
       check(active(l) && !l.awarded, "This brief was already awarded", 409);
       l.awarded = o._id;
       l.open = false;
-      Listing.save(l);
-      for (const bid of Order.list(
+      await Listing.save(l);
+      for (const bid of await Order.list(
         "doc->>'gigID'=? AND id<>? AND doc->>'status'='Pending'",
         o.gigID,
         o._id,
       )) {
         bid.status = "Declined";
-        Order.save(bid);
-        Notice.create({
+        await Order.save(bid);
+        await Notice.create({
           user: bid.sellerID,
           text: "Another offer was selected • " + o.title,
           path: "/order/" + bid._id,
@@ -940,9 +1017,13 @@ api.post("/order/:id", async ({ body: b, params, me }, res) => {
       asset: file,
       at: new Date(),
     });
-    Order.save(current);
+    await Order.save(current);
     if (a === "Dispute")
-      Report.create({ user: me._id, target: "order/" + o._id, reason: text });
+      await Report.create({
+        user: me._id,
+        target: "order/" + o._id,
+        reason: text,
+      });
   });
   if (a === "Dispute" && env.ADMIN_ID)
     await notify(env.ADMIN_ID, "New order dispute", "/admin");
@@ -954,16 +1035,19 @@ api.post("/order/:id", async ({ body: b, params, me }, res) => {
   res.json({});
 });
 api.use((req, res) => res.status(404).json({ error: "Unknown route" }));
-app.get("/healthz", (req, res) =>
-  res.json({ ok: db.prepare("SELECT 1 ready").get().ready === 1 }),
+app.get("/healthz", async (req, res) =>
+  res.json({
+    ok: (await db.get("SELECT 1 AS ready")).ready === 1,
+    database: postgres ? "postgresql" : "sqlite",
+  }),
 );
 app.use(express.static(resolve("client/dist")));
 app.use("/assets", (req, res) => res.sendStatus(404));
-app.get("/{*route}", (req, res) =>
+app.get("/{*route}", async (req, res) =>
   res.sendFile(resolve("client/dist/index.html")),
 );
 app.use((err, req, res, next) => {
-  if (err.errcode === 2067)
+  if (err.errcode === 2067 || err.code === "23505")
     return res.status(409).json({ error: "Account or request already exists" });
   if (err.name === "CastError")
     return res.status(400).json({ error: "Invalid identifier" });
@@ -980,7 +1064,7 @@ const server = app.listen(
 async function stop() {
   for (const group of streams.values()) for (const res of group) res.end();
   server.close();
-  db.close();
+  await db.close();
   process.exit();
 }
 process.on("SIGTERM", stop);

@@ -1,3 +1,4 @@
+import { prepareTestDatabase } from "./postgres.js";
 import { test } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,6 +8,7 @@ import { once } from "node:events";
 import assert from "node:assert/strict";
 
 test("account, session and service survive a fresh server process", async (t) => {
+  const database = await prepareTestDatabase();
   const directory = mkdtempSync(join(tmpdir(), "bloom-persistence-"));
   let server,
     url,
@@ -40,6 +42,7 @@ test("account, session and service survive a fresh server process", async (t) =>
   }
   t.after(async () => {
     await stop();
+    await database?.close();
     rmSync(directory, { recursive: true, force: true });
   });
   async function call(route, input) {

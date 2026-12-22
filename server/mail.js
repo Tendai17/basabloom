@@ -30,7 +30,8 @@ function mail(to, subject, text) {
 }
 async function issue(user, type) {
   const raw = randomBytes(32).toString("hex");
-  db.prepare("INSERT OR REPLACE INTO tokens VALUES(?,?,?,?)").run(
+  await db.run(
+    `INSERT INTO basabloom.tokens VALUES(?,?,?,?) ON CONFLICT("user",type) DO UPDATE SET digest=excluded.digest, expires=excluded.expires`,
     user._id,
     type,
     digest(raw),
@@ -52,13 +53,13 @@ async function issue(user, type) {
         "\n\nIgnore this email if you did not request it.",
     );
   } catch {
-    db.prepare("DELETE FROM tokens WHERE digest=?").run(digest(raw));
+    await db.run(`DELETE FROM basabloom.tokens WHERE digest=?`, digest(raw));
     throw Error("Mail unavailable");
   }
 }
 export async function sendAlert(id) {
   if (!transport) return;
-  const u = User.get(id);
+  const u = await User.get(id);
   if (u?.emailConfirmed && u.emailAlerts && !u.disabled)
     await mail(
       u.email,
@@ -78,7 +79,7 @@ export function registerMail(api) {
       check(me && !me.emailConfirmed, "Sign into an unverified account");
       await issue(me, "verify");
     } else {
-      const [user] = User.list(
+      const [user] = await User.list(
         "doc->>'email'=?",
         str(b.email, 5, 180).toLowerCase(),
       );
@@ -101,21 +102,22 @@ export function registerMail(api) {
     const key = digest(str(b.token, 64, 64));
     const password =
       b.type === "reset" ? await bcrypt.hash(b.password, 12) : null;
-    transaction(() => {
-      const token = db
-        .prepare(
-          "DELETE FROM tokens WHERE digest=? AND type=? AND expires>? RETURNING user",
-        )
-        .get(key, b.type, Date.now());
+    await transaction(async () => {
+      const token = await db.get(
+        `DELETE FROM basabloom.tokens WHERE digest=? AND type=? AND expires>? RETURNING "user"`,
+        key,
+        b.type,
+        Date.now(),
+      );
       check(token, "Link invalid or expired. Request another email.");
-      const user = User.get(token.user);
+      const user = await User.get(token.user);
       user.emailConfirmed = true;
       if (password) {
         user.password = password;
-        db.prepare("DELETE FROM sessions WHERE user=?").run(user._id);
-        db.prepare("DELETE FROM devices WHERE user=?").run(user._id);
+        await db.run(`DELETE FROM basabloom.sessions WHERE "user"=?`, user._id);
+        await db.run(`DELETE FROM basabloom.devices WHERE "user"=?`, user._id);
       }
-      User.save(user);
+      await User.save(user);
     });
     res.json({});
   });

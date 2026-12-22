@@ -1,3 +1,4 @@
+import { prepareTestDatabase } from "./postgres.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -12,13 +13,14 @@ test("Paynow checkout and server reconciliation with signed fixtures", async (t)
   const sellerID = "a".repeat(24),
     buyerID = "b".repeat(24);
   process.env.DATA_DIR = directory;
+  const database = await prepareTestDatabase();
   process.env.ORIGIN = "https://market.example";
   process.env.PAYNOW_MERCHANTS = JSON.stringify({
     [sellerID]: { id: "123", key: "fixture-key" },
   });
   const { Order, db } = await import("../server/models.js");
   const { payments, publicOrder } = await import("../server/payments.js");
-  const order = Order.create({
+  const order = await Order.create({
     buyerID,
     sellerID,
     title: "Service",
@@ -39,9 +41,10 @@ test("Paynow checkout and server reconciliation with signed fixtures", async (t)
   app.use((err, req, res, next) => res.sendStatus(err.status || 500));
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
-  t.after(() => {
+  t.after(async () => {
     server.close();
-    db.close();
+    await db.close();
+    await database?.close();
     rmSync(directory, { recursive: true, force: true });
   });
   const origin = "http://127.0.0.1:" + server.address().port;
@@ -76,23 +79,23 @@ test("Paynow checkout and server reconciliation with signed fixtures", async (t)
   assert.equal((await call("/api/checkout/")).status, 200);
   assert.equal((await call("/api/checkout/")).status, 409);
   const latest = () => Order.get(order._id);
-  assert.equal(latest().paid, "Paynow pending");
-  assert.equal(publicOrder(latest(), sellerID).resume, undefined);
-  assert.equal(publicOrder(latest(), buyerID).gateway, undefined);
+  assert.equal((await latest()).paid, "Paynow pending");
+  assert.equal(publicOrder(await latest(), sellerID).resume, undefined);
+  assert.equal(publicOrder(await latest(), buyerID).gateway, undefined);
   status = "Paid";
   invalid = true;
   assert.equal((await call("/paynow/result/")).status, 502);
   invalid = false;
   amount = "1";
   assert.equal((await call("/api/payment/")).status, 502);
-  assert.equal(latest().paid, "Paynow pending");
+  assert.equal((await latest()).paid, "Paynow pending");
   amount = "75.00";
   assert.equal((await call("/api/payment/")).status, 200);
   assert.equal((await call("/paynow/result/")).status, 200);
-  assert.equal(latest().paid, "Paynow confirmed");
-  assert.equal(latest().history.length, 1);
+  assert.equal((await latest()).paid, "Paynow confirmed");
+  assert.equal((await latest()).history.length, 1);
   assert.deepEqual(notices, [buyerID, sellerID]);
   status = "Refunded";
   assert.equal((await call("/paynow/result/")).status, 200);
-  assert.equal(latest().paid, "Paynow refunded");
+  assert.equal((await latest()).paid, "Paynow refunded");
 });

@@ -1,6 +1,6 @@
 # BasaBloom
 
-An installable Zimbabwean freelance marketplace with a React client, Express API and persistent SQLite database. One account can buy and sell. The live database starts empty. Tests create their own temporary databases.
+An installable Zimbabwean freelance marketplace with a React client, Express API and a choice of Supabase PostgreSQL or local SQLite. One account can buy and sell. The live database starts empty. Tests create their own temporary databases.
 
 ## Start on a computer
 
@@ -14,6 +14,19 @@ npm run dev
 Open http://127.0.0.1:4173 in a browser on that computer. Keep the process running. Stop with Ctrl+C. After editing client files, rebuild with npm run build. Use npm start to start a previously built copy. No database download or external service is needed for the core marketplace.
 
 SQLite stores users, listings, messages, uploaded files, contracts, reviews, sessions and staff records under DATA_DIR (default .data). Development creates a local signing key there. Keep this directory private. This version has no MongoDB dependency or automatic importer. The source archive contained no prior account database. If you have a separate MongoDB deployment, arrange a migration before switching.
+
+## Move to Supabase PostgreSQL
+
+The server selects PostgreSQL when SUPABASE_DB_URL is set. Otherwise it uses SQLite. A PostgreSQL connection failure stops startup to avoid writing to two different databases. The React client continues to use the same Express API. This migration keeps the existing bcrypt passwords, account IDs, private delivery permissions, session records, email tokens, payment history, notification subscriptions and files. It does not enable Supabase Auth, Storage or Realtime. Uploaded files are stored in PostgreSQL bytea columns.
+
+1. Install dependencies with `npm ci`. Use Node 24.2 or later. Identify the authoritative SQLite instance. Stop all writers for the final copy. Before setting the new variable, run `npm run backup -- /private/path/pre-migration.sqlite`. Keep the original database and signing key. Use the same JWT_SECRET on the new server if sessions should remain valid.
+2. In the destination Supabase project, select Connect and copy the PostgreSQL Session pooler URI on port 5432. Supply the actual database password with URL encoding. Set SUPABASE_DB_URL privately on the migration machine. Use the server environment or a protected .env file. Keep credentials out of browser code, Git and chat. This is a PostgreSQL connection, so the host needs outbound database access. The connector verifies TLS. If the endpoint requires a private CA, set SUPABASE_CA_FILE to the path of the trusted project root certificate from Supabase. URI query options are ignored.
+3. Run `npm run migrate` from the checkout with the source database at DATA_DIR/bloom.sqlite. The migration account must be able to create a schema. The command creates a private basabloom schema, checks the SQLite file, copies and verifies each row, prints counts and rolls back by default. An existing basabloom schema blocks the migration. The tool never drops or replaces an existing schema.
+4. After checking counts and destination, run `npm run migrate -- --commit` once. For a brand-new deployment **without an existing SQLite file**, use `npm run migrate -- --empty` then `npm run migrate -- --empty --commit` instead. The empty option skips the source entirely.
+5. Configure the application server with the destination SUPABASE_DB_URL. Prefer a dedicated runtime role with USAGE on schema basabloom, SELECT/INSERT/UPDATE/DELETE on its tables and USAGE on its sequences. Keep this schema outside the Supabase Data API exposed schemas. Never grant the mobile client direct table access. Set a stable JWT_SECRET. Run `npm start`, check /healthz for the postgresql backend, then check sign-in, a private file and existing records before reopening writes.
+6. Enable database backups in Supabase and test restores. Before new PostgreSQL writes, rollback is possible by unsetting SUPABASE_DB_URL and restarting with the original SQLite database. Once PostgreSQL has accepted new writes, reconcile them first. The importer is a one-time copy with no ongoing replication.
+
+To exercise the PostgreSQL test suite, set BLOOM_TEST_PG to a disposable local PostgreSQL maintenance URI using 127.0.0.1, database postgres and a login with CREATEDB permission. Tests create and drop randomly named databases. Never use a live project for fixtures. Without BLOOM_TEST_PG, tests use isolated SQLite files and skip the cross-database migration test.
 
 ## Marketplace
 
@@ -32,7 +45,7 @@ The service worker caches the interface, fonts, icons and artwork. The device ke
 
 ## Single-server deployment
 
-Use one Node 24 process and a persistent local disk. Static hosting alone cannot run this project. Build with npm ci and npm run build. Start with npm start. A Dockerfile is included. If using Docker, mount a named volume at /app/.data and keep it across releases. The node user needs write permission. Never expose the database directory over HTTP. Run the service behind an HTTPS reverse proxy. Forward the original host, support unbuffered event streams at /api/events and allow 8 MB JSON requests. Check GET /healthz for database readiness and GET /api/state for the catalogue.
+Use one Node 24 process. For SQLite, provide a persistent local disk. With Supabase and a stable JWT_SECRET, the application can use ephemeral server storage. Static hosting alone cannot run this project. Build with npm ci and npm run build. Start with npm start. A Dockerfile is included. If using Docker with SQLite, mount a named volume at /app/.data and keep it across releases. The node user needs write permission. Never expose the database directory over HTTP. Run the service behind an HTTPS reverse proxy. Forward the original host, support unbuffered event streams at /api/events and allow 8 MB JSON requests. Check GET /healthz for database readiness and GET /api/state for the catalogue.
 
 Use .env.example as a reference. Keep values in a host secret manager or a private .env file outside version control.
 
@@ -40,7 +53,7 @@ Use .env.example as a reference. Keep values in a host secret manager or a priva
 - Register an operator. Get the account ID from Profile → Account ID and verification. Verify ownership independently and set ADMIN_ID to that ID. Restart and open Workspace → Moderation. Review reported content, dispute decisions, profile requests and the staff audit trail. A checked badge represents manual review. Validate qualifications independently for regulated services.
 - For email verification, recovery and optional activity alerts, configure SMTP_HOST, SMTP_PORT (587 with STARTTLS or 465 with TLS), SMTP_USER, SMTP_PASS, MAIL_FROM and ORIGIN. Test actual delivery. Recovery links expire after 30 minutes and reset revokes sessions.
 - For device push run npm run keys privately once. Set VAPID_PUBLIC, VAPID_PRIVATE and VAPID_CONTACT with a real operations contact. Keep the keys stable across releases. Enable notifications in Profile. On iOS use a supported installed Home Screen app. In-app alerts work independently.
-- Run npm run backup -- /private/path/new-name.sqlite to take a consistent snapshot. Use a new path each time. Store backups encrypted off-host, protect signing keys separately and practise restoring. Stop the server and restore a verified snapshot as bloom.sqlite in a fresh data directory before starting. Avoid mixing a backup with older WAL files.
+- For SQLite, run npm run backup -- /private/path/new-name.sqlite to take a consistent snapshot. Use a new path each time. Store backups encrypted off-host, protect signing keys separately and practise restoring. Stop the server and restore a verified snapshot as bloom.sqlite in a fresh data directory before starting. Avoid mixing a backup with older WAL files.
 
 ## Paynow Zimbabwe and fees
 

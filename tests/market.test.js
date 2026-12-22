@@ -1,3 +1,4 @@
+import { prepareTestDatabase } from "./postgres.js";
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -12,12 +13,13 @@ import { once } from "node:events";
 const port = Number(process.env.TEST_PORT || 4387),
   url = "http://127.0.0.1:" + port,
   root = url + "/api/";
-let server;
+let server, database;
 const dbPath = mkdtempSync(join(tmpdir(), "bloom-"));
 before(async () => {
   process.env.DATA_DIR = dbPath;
+  database = await prepareTestDatabase();
   const { User, db } = await import("../server/models.js");
-  const user = User.create({
+  const user = await User.create({
     email: "operator@example.org",
     username: "Moderator",
     password: await bcrypt.hash("only local operator", 10),
@@ -28,7 +30,7 @@ before(async () => {
     portfolio: [],
     saved: [],
   });
-  db.close();
+  await db.close();
   server = spawn(process.execPath, ["server/index.js"], {
     env: {
       ...process.env,
@@ -60,6 +62,7 @@ after(async () => {
     await once(server, "exit");
   }
 
+  await database?.close();
   rmSync(dbPath, { recursive: true, force: true });
 });
 function actor() {
