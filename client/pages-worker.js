@@ -27,6 +27,10 @@ self.addEventListener("activate", (event) =>
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   url.search = url.hash = "";
+  if (event.request.mode === "navigate") {
+    url.pathname = url.pathname.replace(/index[.]html$/, "");
+    if (!url.pathname.endsWith("/")) url.pathname += "/";
+  }
   if (event.request.method !== "GET" || !resources.includes(url.href)) return;
   event.respondWith(
     caches

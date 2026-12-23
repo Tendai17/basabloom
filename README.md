@@ -4,11 +4,13 @@ An installable Zimbabwean freelance marketplace with a React client, Express API
 
 ## Open BasaBloom
 
-[Visit the public homepage](https://tendai17.github.io/basabloom/) to search service categories, install the app and download a project brief. The homepage works offline after its first online load. GitHub Pages serves static files only. It does not receive or store briefs.
+[Open the public PWA](https://tendai17.github.io/basabloom/). The [service directory](https://tendai17.github.io/basabloom/services/) covers skills, not verified provider listings. Create a [brief](https://tendai17.github.io/basabloom/brief/) or [service card](https://tendai17.github.io/basabloom/sell/), save it and send the link directly to a contact. Providers can reply with a linked quote. Save replies in the original browser to compare them on the brief. The [workspace](https://tendai17.github.io/basabloom/workspace/) tracks documents and their status. Download branded PDF copies for your records.
+
+The public pages work offline after the initial service worker installation. Records stay in local browser storage and are lost when site data is cleared. Shared links contain the document in the URL fragment. Anyone with a link can read, modify or forward a copy. Do not include sensitive information. These links cannot be revoked. No identity, acceptance or payment is verified. GitHub Pages has no server-side accounts, chat, bookings or payments.
 
 For private testing of the full marketplace, [create a GitHub Codespace](https://codespaces.new/Tendai17/basabloom) from main and open port 3000 in the Ports panel once setup finishes. This uses a separate SQLite database in that Codespace by default. GitHub usage limits and charges may apply. Keep the port private and stop the Codespace when finished.
 
-To update the GitHub Pages site, edit client/Pages.jsx and client/pages.css, run `npm run build:pages` and commit the generated index.html, sw.js and site directory. Configure GitHub Pages to deploy from the root of main. The Express build remains separate and serves the full marketplace.
+To update GitHub Pages, edit client/Pages.jsx, client/Business.jsx and the associated styles and modules. Run `npm run build:pages` and `npm run test:browser` with Chromium installed. Commit the generated index.html, sw.js, site directory and the index.html files in all route directories listed in client/routes.js. Configure Pages to deploy from the root of main. The Express build remains separate and serves the full marketplace. The embedded DM Sans fonts use the SIL Open Font License in client/fonts/OFL.txt.
 
 ## Start on a computer
 
