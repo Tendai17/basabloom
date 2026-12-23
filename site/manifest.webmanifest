@@ -1,0 +1,44 @@
+{
+  "name": "BasaBloom • Zimbabwe",
+  "short_name": "BasaBloom",
+  "id": "/basabloom/",
+  "scope": "/basabloom/",
+  "start_url": "/basabloom/",
+  "display": "standalone",
+  "background_color": "#f6f9f6",
+  "theme_color": "#113d34",
+  "icons": [
+    {
+      "src": "./192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "./512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "./maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "lang": "en-ZW",
+  "description": "Explore services across Zimbabwe and create a project brief, even offline.",
+  "categories": [
+    "business",
+    "productivity"
+  ],
+  "shortcuts": [
+    {
+      "name": "Explore services",
+      "url": "/basabloom/#services"
+    },
+    {
+      "name": "Plan a project",
+      "url": "/basabloom/#plan"
+    }
+  ]
+}

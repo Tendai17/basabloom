@@ -9,7 +9,8 @@
     "keys": "node -e \"console.log(require('web-push').generateVAPIDKeys())\"",
     "backup": "node --env-file-if-exists=.env server/backup.js",
     "test:browser": "BROWSER_TEST=1 npm test",
-    "migrate": "node --env-file-if-exists=.env server/migrate.js"
+    "migrate": "node --env-file-if-exists=.env server/migrate.js",
+    "build:pages": "node server/pages.js"
   },
   "keywords": [],
   "type": "module",

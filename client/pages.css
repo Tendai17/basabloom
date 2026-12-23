@@ -1,0 +1,140 @@
+.toplinks {
+  display: flex;
+  gap: 34px;
+  align-items: center;
+}
+.toplinks a {
+  color: var(--ink);
+  font-size: 15px;
+}
+.toplinks .btn {
+  color: white;
+}
+dialog {
+  border: none;
+  border-radius: 22px;
+  padding: 32px;
+  color: var(--ink);
+  width: min(92%, 450px);
+}
+dialog form {
+  text-align: right;
+}
+dialog::backdrop {
+  background: #0b332cc4;
+}
+#services,
+#plan,
+#about {
+  scroll-margin-top: 24px;
+}
+.planner {
+  display: grid;
+  grid-template-columns: 0.85fr 1.15fr;
+  gap: 7%;
+  background: #f0f6ee;
+  border-radius: 28px;
+  padding: 5%;
+}
+.planner h2 {
+  font-size: clamp(30px, 3.5vw, 48px);
+  max-width: 440px;
+}
+.planner p {
+  font-size: 18px;
+  max-width: 420px;
+}
+.planner small {
+  display: block;
+  max-width: 405px;
+}
+.planner .stack {
+  margin: 0;
+  background: white;
+  border-radius: 18px;
+  padding: 28px;
+  gap: 14px;
+  box-shadow: 0 8px 30px #0f3b3108;
+}
+.steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4%;
+}
+.steps div {
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+.steps small {
+  color: var(--teal);
+  font-weight: 800;
+}
+.steps h3 {
+  margin: 10px 0;
+}
+.steps p {
+  margin: 0;
+}
+.serviceGroup {
+  border-top: 1px solid var(--line);
+  padding-bottom: 18px;
+}
+.serviceGroup a {
+  padding: 12px 16px;
+}
+.serviceGroup a:hover {
+  background: var(--ink);
+  color: white;
+}
+@media (max-width: 900px) {
+  .toplinks a {
+    display: none;
+  }
+  .planner,
+  .steps {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 22px;
+  }
+  .planner .stack {
+    padding: 18px;
+  }
+  .planner p,
+  .planner small,
+  .planner h2 {
+    max-width: none;
+  }
+  .planner {
+    padding: 30px 5%;
+  }
+}
+@media (max-width: 580px) {
+  .toplinks .btn {
+    padding: 11px 14px;
+    font-size: 13px;
+    gap: 6px;
+  }
+  .search input {
+    font-size: 16px;
+  }
+  .search input::placeholder {
+    font-size: 13px;
+  }
+  .planner {
+    border-radius: 20px;
+  }
+  .planner .stack {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 355px) {
+  .brand {
+    font-size: 20px;
+    gap: 5px;
+  }
+  .brand img {
+    width: 27px;
+  }
+  .toplinks .btn {
+    padding: 10px;
+  }
+}

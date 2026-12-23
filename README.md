@@ -2,6 +2,14 @@
 
 An installable Zimbabwean freelance marketplace with a React client, Express API and a choice of Supabase PostgreSQL or local SQLite. One account can buy and sell. The live database starts empty. Tests create their own temporary databases.
 
+## Open BasaBloom
+
+[Visit the public homepage](https://tendai17.github.io/basabloom/) to search service categories, install the app and download a project brief. The homepage works offline after its first online load. GitHub Pages serves static files only. It does not receive or store briefs.
+
+For private testing of the full marketplace, [create a GitHub Codespace](https://codespaces.new/Tendai17/basabloom) from main and open port 3000 in the Ports panel once setup finishes. This uses a separate SQLite database in that Codespace by default. GitHub usage limits and charges may apply. Keep the port private and stop the Codespace when finished.
+
+To update the GitHub Pages site, edit client/Pages.jsx and client/pages.css, run `npm run build:pages` and commit the generated index.html, sw.js and site directory. Configure GitHub Pages to deploy from the root of main. The Express build remains separate and serves the full marketplace.
+
 ## Start on a computer
 
 Use Node.js 24 LTS. On Windows, extract the folder and run Start-Windows.cmd. From a terminal in the project root, run
