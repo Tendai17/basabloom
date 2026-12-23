@@ -23,3 +23,7 @@ CREATE INDEX IF NOT EXISTS brief ON orders(doc->>'gigID');
 CREATE INDEX IF NOT EXISTS inbox ON notices(doc->>'user',doc->>'createdAt');
 CREATE INDEX IF NOT EXISTS sender ON messages(doc->>'userID');
 CREATE INDEX IF NOT EXISTS recipient ON messages(doc->>'to');
+CREATE INDEX IF NOT EXISTS feed_kind ON listings(doc->>'kind', doc->>'createdAt');
+CREATE INDEX IF NOT EXISTS seller_schedule ON orders(doc->>'sellerID', doc->>'status');
+CREATE UNIQUE INDEX IF NOT EXISTS unique_notice ON notices(doc->>'eventKey');
+CREATE UNIQUE INDEX IF NOT EXISTS one_pending_offer ON orders(doc->>'gigID',doc->>'sellerID') WHERE doc->>'kind'='request' AND doc->>'status'='Pending';

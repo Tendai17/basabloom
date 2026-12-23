@@ -17,6 +17,12 @@ if (!postgres) {
 }
 export const newId = () => randomBytes(12).toString("hex");
 const context = new AsyncLocalStorage();
+const effects = new AsyncLocalStorage();
+export function afterCommit(fn) {
+  const queue = effects.getStore();
+  if (queue) queue.push(fn);
+  else fn();
+}
 // SQLite has a single connection. Keep other callers out of an async transaction.
 let tail = Promise.resolve();
 function exclusive(fn) {
@@ -53,8 +59,17 @@ export async function transaction(fn) {
     const command = (sql) => (pool ? client.query(sql) : sqlite.exec(sql));
     try {
       await command(pool ? "BEGIN" : "BEGIN IMMEDIATE");
-      const result = await context.run(client, fn);
+      const tasks = [];
+      const result = await effects.run(tasks, () => context.run(client, fn));
       await command("COMMIT");
+      for (const fn of tasks)
+        queueMicrotask(() => {
+          try {
+            fn();
+          } catch {
+            console.error("Event dispatch failed");
+          }
+        });
       return result;
     } catch (error) {
       await command("ROLLBACK");
@@ -88,15 +103,16 @@ function records(name) {
         await db.all(`SELECT doc FROM ${table} WHERE ${where}`, ...args)
       ).map(decode);
     },
-    async create(data) {
+    async create(data, unique = false) {
       const now = new Date().toISOString();
       const doc = { ...data, _id: newId(), createdAt: now, updatedAt: now };
-      await db.run(
-        `INSERT INTO ${table}(id,doc) VALUES(?,?)`,
+      const result = await db.run(
+        `INSERT INTO ${table}(id,doc) VALUES(?,?)` +
+          (unique ? " ON CONFLICT DO NOTHING" : ""),
         doc._id,
         JSON.stringify(doc),
       );
-      return doc;
+      return result.changes ? doc : null;
     },
     async save(doc) {
       const previous = doc.updatedAt;

@@ -1,3 +1,4 @@
+import { provider, individual, finish } from "./roles.js";
 import { prepareTestDatabase } from "./postgres.js";
 import { test } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -64,6 +65,7 @@ test("account, session and service survive a fresh server process", async (t) =>
     username: "Artist",
     city: "Mutare",
   });
+  await call("onboarding/provider", finish(provider));
   const listing = await call("listing", {
     kind: "service",
     title: "Brand design",

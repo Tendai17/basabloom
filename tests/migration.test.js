@@ -1,3 +1,4 @@
+import { provider, individual, finish } from "./roles.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, readFileSync } from "node:fs";
@@ -169,6 +170,10 @@ test(
       city: "Harare",
       register: true,
     });
+    await call(
+      "onboarding/provider",
+      finish({ ...provider, display: "Designer" }),
+    );
     const gig = await call("listing", {
       kind: "service",
       title: "Design a poster",

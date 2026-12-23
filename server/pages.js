@@ -15,7 +15,21 @@ import { resolve } from "node:path";
 // application and its normal client/dist build independent of this build.
 const base = "/basabloom/";
 const out = resolve("site");
+const live = process.env.MARKETPLACE_URL || "";
+if (live) {
+  const u = new URL(live);
+  if (
+    u.protocol !== "https:" ||
+    u.username ||
+    u.password ||
+    u.search ||
+    u.hash ||
+    u.pathname !== "/"
+  )
+    throw Error("Use the HTTPS marketplace origin");
+}
 await build({
+  define: { __LIVE_URL__: JSON.stringify(live) },
   root: "client",
   base: base + "site/",
   envDir: false,

@@ -10,7 +10,8 @@
     "backup": "node --env-file-if-exists=.env server/backup.js",
     "test:browser": "BROWSER_TEST=1 npm test",
     "migrate": "node --env-file-if-exists=.env server/migrate.js",
-    "build:pages": "node server/pages.js"
+    "build:pages": "node server/pages.js",
+    "upgrade": "node --env-file-if-exists=.env server/upgrade.js"
   },
   "keywords": [],
   "type": "module",

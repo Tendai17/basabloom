@@ -39,6 +39,9 @@ export async function migrate(pool, sourcePath, { commit = false } = {}) {
     await client.query(
       readFileSync(new URL("./postgres.sql", import.meta.url), "utf8"),
     );
+    await client.query(
+      readFileSync(new URL("./upgrade.sql", import.meta.url), "utf8"),
+    );
     for (const [name, columns] of Object.entries(tables)) {
       const table = "basabloom." + name;
       const names = columns.map((c) => '"' + c + '"').join(",");

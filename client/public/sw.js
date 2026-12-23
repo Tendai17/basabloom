@@ -68,10 +68,11 @@ self.addEventListener("push", (e) =>
       body: "You have a new update. Open your inbox to view it.",
       icon: "/192.png",
       tag: e.data?.json().id,
+      data: e.data?.json().id,
     }),
   ),
 );
 self.addEventListener("notificationclick", (e) => {
   e.notification.close();
-  e.waitUntil(clients.openWindow("/alerts"));
+  e.waitUntil(clients.openWindow("/alerts#" + (e.notification.data || "")));
 });

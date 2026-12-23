@@ -1,0 +1,26 @@
+services:
+  - type: web
+    name: basabloom
+    runtime: docker
+    plan: free
+    branch: main
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    autoDeployTrigger: "off"
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: TRUST_PROXY
+        value: "1"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: BASABLOOM_MANAGED_SETUP
+        value: "1"
+      - key: SUPABASE_PROJECT_URL
+        value: https://dqrslpbsbtnfjoaneewz.supabase.co
+      - key: SUPABASE_SESSION_POOLER
+        sync: false
+      - key: SUPABASE_DB_PASSWORD
+        sync: false

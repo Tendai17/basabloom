@@ -53,19 +53,40 @@ import {
   ChevronRight,
 } from "lucide-react";
 import "./style.css";
-const client = new QueryClient(),
-  Ctx = createContext(),
-  useApp = () => useContext(Ctx);
-const icons = [
-  PenTool,
-  CodeXml,
-  Camera,
-  Megaphone,
-  Video,
-  Feather,
-  BriefcaseBusiness,
-  Shapes,
-];
+import {
+  icons,
+  Ctx,
+  useApp,
+  money,
+  time,
+  day,
+  open,
+  fields,
+  pic,
+  read,
+  api,
+  Form,
+  F,
+  Upload,
+  Terms,
+  Portfolio,
+  Rating,
+  Cards,
+} from "./ui.jsx";
+import { Onboarding, Choices, Preferences, Gate } from "./Onboarding.jsx";
+import {
+  Portal,
+  Directory,
+  Live,
+  Presence,
+  PortalLinks,
+  More,
+  QuickReply,
+  Offers,
+} from "./Portal.jsx";
+import { Post } from "./Post.jsx";
+const client = new QueryClient();
+
 const labels = [
   "Graphic design",
   "Web development",
@@ -76,50 +97,6 @@ const labels = [
   "Business support",
   "Other services",
 ];
-const money = (n) => "US$" + Number(n).toLocaleString("en-US"),
-  time = (d) =>
-    new Date(d).toLocaleString("en-GB", {
-      timeZone: "Africa/Harare",
-      dateStyle: "medium",
-      timeStyle: "short",
-    }) + " CAT",
-  day = (d) =>
-    new Date(d).toLocaleDateString("en-GB", {
-      timeZone: "Africa/Harare",
-      day: "numeric",
-      month: "short",
-      year: "numeric",
-    }),
-  open = (l) => l.open && (!l.deadline || Date.parse(l.deadline) > Date.now()),
-  fields = (f) => Object.fromEntries(new FormData(f)),
-  pic = (id) => "/api/assets/" + id;
-async function read(file) {
-  if (!file?.size) return "";
-  if (file.size > 5242880) throw Error("Image exceeds 5 MB");
-  return new Promise((ok, no) => {
-    let r = new FileReader();
-    r.onload = () => ok(r.result);
-    r.onerror = no;
-    r.readAsDataURL(file);
-  });
-}
-async function api(path, b) {
-  const r = await fetch(
-    "/api/" + path,
-    b
-      ? {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "X-Bloom": "1" },
-          body: JSON.stringify(b),
-        }
-      : {},
-  );
-  const x = await r
-    .json()
-    .catch(() => ({ error: "Service busy. Please retry." }));
-  if (!r.ok) throw Error(x.error);
-  return x;
-}
 function Brand() {
   return (
     <L to="/" className="brand">
@@ -134,12 +111,12 @@ function publicSnapshot() {
     if (v && Date.now() - v.time < 86400000) return v;
   } catch {}
 }
-async function loadState() {
-  const data = await api("state");
+async function loadState(url) {
+  const data = await api(url);
   const listings = data.listings
     .filter(open)
     .slice(0, 60)
-    .map(({ match, matches, cover, ...l }) => l);
+    .map(({ match, matches, restriction, cover, ...l }) => l);
   const owners = new Set(listings.map((l) => l.userID));
   const users = data.users
     .filter((u) => owners.has(u._id))
@@ -159,14 +136,41 @@ async function loadState() {
   return data;
 }
 function App() {
+  const loc = useLocation();
+  const filter = new URLSearchParams(loc.search);
+  const feed = {
+    "/browse": "service",
+    "/requests": "request",
+    "/find": "request",
+    "/providers": "providers",
+  }[loc.pathname];
+  const focus = loc.pathname.split("/")[2] || "";
+  if (feed) {
+    filter.set("feed", feed);
+    if (feed === "request" && !filter.has("tab")) filter.set("tab", "you");
+  }
+  const url =
+    "state?" +
+    (feed
+      ? filter.toString()
+      : "focus=" +
+        encodeURIComponent(focus) +
+        (loc.pathname === "/alerts"
+          ? "&noticePage=" + (Number(filter.get("page")) || 1)
+          : ""));
+  const [connected, connect] = state(false);
+  const last = useRef();
+
   const {
     data: live,
     isError,
     refetch,
   } = useQuery({
-    queryKey: ["state"],
-    queryFn: loadState,
-    refetchInterval: location.pathname.startsWith("/messages") ? 5000 : 30000,
+    queryKey: ["state", url],
+    gcTime: 0,
+    queryFn: () => loadState(url),
+    refetchInterval:
+      !connected || loc.pathname.startsWith("/messages") ? 8000 : 30000,
     retry: 1,
   });
   const [toast, set] = state(""),
@@ -174,7 +178,6 @@ function App() {
     [install, prompt] = state(),
     [online, net] = state(navigator.onLine);
   const navigate = useNavigate(),
-    loc = useLocation(),
     timer = useRef();
   const say = (s) => {
     set(s);
@@ -198,9 +201,31 @@ function App() {
   }, [loc.key]);
   const data = live || (!online || isError ? publicSnapshot() : null);
   const me = data?.me;
+  // Deep links to an order or job use its participant role for navigation.
+  // Viewing a notification does not change the saved default portal.
+  const selectedOrder =
+    loc.pathname.startsWith("/order/") &&
+    data?.orders?.find((o) => o._id === focus);
+  const selectedItem =
+    loc.pathname.startsWith("/item/") &&
+    data?.listings?.find((l) => l._id === focus);
+  const portal = selectedOrder
+    ? selectedOrder.sellerID === me?._id
+      ? "provider"
+      : "client"
+    : selectedItem
+      ? (selectedItem.userID === me?._id) === (selectedItem.kind === "service")
+        ? "provider"
+        : "client"
+      : me?.portal;
   effect(() => {
     if (!me || !online || !window.EventSource) return;
     const stream = new EventSource("/api/events");
+    stream.onopen = () => {
+      connect(true);
+      refetch();
+    };
+    stream.onerror = () => connect(false);
     let pending;
     stream.onmessage = () => {
       clearTimeout(pending);
@@ -210,14 +235,61 @@ function App() {
       stream.close();
       clearTimeout(pending);
     };
-  }, [me?._id, online]);
+  }, [me?._id, online, url]);
+  effect(() => {
+    const latest = data?.noticePage === 1 ? data?.notices?.[0] : null;
+    if (
+      me?.sound &&
+      last.current &&
+      latest &&
+      !latest.seen &&
+      latest._id !== last.current &&
+      document.hasFocus()
+    ) {
+      try {
+        const audio = new AudioContext(),
+          tone = audio.createOscillator(),
+          gain = audio.createGain();
+        gain.gain.value = 0.035;
+        tone.connect(gain).connect(audio.destination);
+        tone.start();
+        tone.stop(0.15);
+        tone.onended = () => audio.close();
+      } catch {}
+    }
+    last.current = latest?._id;
+  }, [data?.notices?.[0]?._id]);
+  effect(() => {
+    const clear = () => {
+      client.clear();
+      location.replace("/");
+    };
+    const sync = (e) => {
+      if (e.key === "bloom-session") clear();
+    };
+    const restore = (e) => {
+      if (e.persisted) location.reload();
+    };
+    addEventListener("storage", sync);
+    addEventListener("pageshow", restore);
+    return () => {
+      removeEventListener("storage", sync);
+      removeEventListener("pageshow", restore);
+    };
+  }, []);
 
   async function run(path, b = {}, go, msg = "Saved") {
     try {
       if (!navigator.onLine || data?.time)
         throw Error("Reconnect before continuing.");
       let result = await api(path, typeof b === "function" ? await b() : b);
+      if (path === "auth" || path === "logout") {
+        try {
+          localStorage.setItem("bloom-session", String(Date.now()));
+        } catch {}
+      }
       if (path === "logout") {
+        client.clear();
         location.replace("/");
         return;
       }
@@ -233,7 +305,9 @@ function App() {
     data.users.find((u) => u._id === id) || { username: "Unavailable" };
   const context = {
     ...data,
-    online: online && !data?.time,
+    portal,
+    connected,
+    online: online && !isError && !data?.time,
     me,
     run,
     say,
@@ -241,8 +315,10 @@ function App() {
     navigate,
     loc,
   };
-  const count = data?.notices?.filter((n) => !n.seen).length;
-  const links = (
+  const count = data?.unread;
+  const links = me ? (
+    <PortalLinks />
+  ) : (
     <>
       <L to="/browse">Find services</L>
       <L to="/requests">Find work</L>
@@ -251,28 +327,12 @@ function App() {
         <Zap size={16} />
         Find someone now
       </L>
-      {me ? (
-        <>
-          <L to="/work">Workspace</L>
-          <L to="/messages" aria-label="Messages">
-            <MessageCircle size={21} />
-          </L>
-          <L to="/alerts" aria-label="Notifications">
-            <Bell size={21} />
-            {count > 0 && <b className="dot">{count}</b>}
-          </L>
-          <L to="/profile" className="avatar">
-            {me.username[0]}
-          </L>
-        </>
-      ) : (
-        <>
-          <L to="/login">Sign in</L>
-          <L to="/join" className="btn">
-            Join free <ArrowUpRight size={17} />
-          </L>
-        </>
-      )}
+      <>
+        <L to="/login">Sign in</L>
+        <L to="/join" className="btn">
+          Join free <ArrowUpRight size={17} />
+        </L>
+      </>
     </>
   );
   return (
@@ -308,15 +368,25 @@ function App() {
         {data ? (
           <Routes>
             <Route path="/" element={<Home />} />
-            <Route path="/browse" element={<Browse />} />
-            <Route path="/requests" element={<Browse requests />} />
+            <Route path="/browse" element={<Directory />} />
+            <Route path="/providers" element={<Directory people />} />
+            <Route path="/requests" element={<Directory requests />} />
             <Route path="/item/:id" element={<Detail />} />
             <Route path="/person/:id" element={<Person />} />
             <Route path="/help" element={<Guide />} />
             <Route path="/access/:type" element={<Access />} />
             <Route path="/login" element={<Auth />} />
             <Route path="/join" element={<Auth join />} />
+            <Route path="/join/:role" element={<Auth join />} />
             {Object.entries({
+              "onboard/:role": Onboarding,
+              find: Portal,
+              hire: Portal,
+              more: More,
+              services: Live,
+              jobs: Live,
+              proposals: Live,
+              live: Live,
               "edit/:id": Post,
               "post/:kind": Post,
               work: Work,
@@ -367,29 +437,43 @@ function App() {
         </div>
       </footer>
       {me && (
-        <div className="dock" aria-label="Quick navigation">
+        <div className="dock" role="navigation" aria-label="Quick navigation">
           {[
-            [House, "/", "Home"],
-            [LayoutGrid, "/browse", "Browse"],
-            [BriefcaseBusiness, "/work", "Work"],
+            [
+              House,
+              portal === "provider" ? "/find" : "/hire",
+              portal === "provider" ? "Work" : "Hire",
+            ],
+            [
+              Zap,
+              portal === "provider" ? "/requests?tab=quick" : "/live",
+              "Live",
+            ],
+            [BriefcaseBusiness, "/work", "Orders"],
             [MessageCircle, "/messages", "Chat"],
-            [Bell, "/alerts", "Alerts"],
+            [Menu, "/more", "More"],
           ].map(([Icon, to, t]) => (
             <L
               key={to}
               to={to}
               aria-current={
-                loc.pathname === to || loc.pathname.startsWith(to + "/")
+                loc.pathname === to.split("?")[0] ||
+                loc.pathname.startsWith(to + "/")
                   ? "page"
                   : undefined
               }
             >
               <Icon size={20} />
               {t}
-              {to === "/alerts" && count > 0 && <b className="dot">{count}</b>}
+              {to === "/more" && count > 0 && <b className="dot">{count}</b>}
             </L>
           ))}
         </div>
+      )}
+      {me && (
+        <span className="srOnly" aria-live="polite">
+          {count} unread alerts
+        </span>
       )}
       {toast && (
         <div className="toast" role="status">
@@ -400,7 +484,7 @@ function App() {
   );
 }
 function Home() {
-  const { categories, listings } = useApp(),
+  const { categories, listings, me } = useApp(),
     latest = listings
       .filter((l) => open(l) && l.kind === "service")
       .slice(0, 6);
@@ -464,6 +548,15 @@ function Home() {
           </L>
         </div>
       </div>
+      {!me ? (
+        <Choices />
+      ) : (
+        <div className="row tabs">
+          <L className="btn" to={me.portal === "provider" ? "/find" : "/hire"}>
+            Open my portal →
+          </L>
+        </div>
+      )}
       <section>
         <div className="split">
           <h2>Explore categories</h2>
@@ -530,296 +623,39 @@ function Empty({ children }) {
     </div>
   );
 }
-function Rating({ id }) {
-  const { reviews } = useApp();
-  const ratings = reviews.filter((x) => x.sellerID === id);
-  if (!ratings.length) return null;
-  return (
-    <span className="rating">
-      <Star size={14} fill="currentColor" />
-      {(
-        ratings.reduce((s, r) => s + r.review.star, 0) / ratings.length
-      ).toFixed(1)}{" "}
-      ({ratings.length})
-    </span>
-  );
-}
-function Cards({ list }) {
-  const { who, me, run, navigate, categories } = useApp();
-  return (
-    <div className="cards">
-      {list.map((l) => {
-        let i = categories.indexOf(l.category),
-          I = icons[i],
-          saved = me?.saved.includes(l._id);
-        return (
-          <article key={l._id}>
-            <L to={"/item/" + l._id}>
-              {l.cover ? (
-                <img
-                  className="cover"
-                  src={pic(l.cover)}
-                  alt=""
-                  loading="lazy"
-                />
-              ) : (
-                <div className={"cover c" + i}>
-                  <I size={44} />
-                </div>
-              )}
-              <div className="pad">
-                <small>
-                  {l.urgent && "Urgent · "}
-                  {l.category} · {l.remote ? "Remote" : l.city}{" "}
-                  {!open(l) && "· Closed"}
-                </small>
-                <h3>{l.title}</h3>
-                <p>
-                  {who(l.userID).username}{" "}
-                  {who(l.userID).verified && <CheckCircle2 size={15} />}{" "}
-                  {l.kind === "service" && <Rating id={l.userID} />}
-                </p>
-                {l.start && (
-                  <p className="green">
-                    {time(l.start)} · {l.area || l.city}
-                  </p>
-                )}
-                {l.match && <p className="green">{l.match.reason}</p>}
-                <b>
-                  {l.kind === "service" ? "From " : "Budget "}
-                  {money(l.price)}
-                </b>
-                {l.deadline && !l.start && (
-                  <small> · Closes {day(l.deadline)}</small>
-                )}
-              </div>
-            </L>
-            <button
-              className="save"
-              aria-label={saved ? "Remove saved" : "Save"}
-              onClick={() =>
-                me
-                  ? run(
-                      "save/" + l._id,
-                      { save: !saved },
-                      null,
-                      saved ? "Removed" : "Saved",
-                    )
-                  : navigate("/login")
-              }
-            >
-              <Heart size={18} fill={saved ? "#12755a" : "none"} />
-            </button>
-          </article>
-        );
-      })}
-    </div>
-  );
-}
-function Browse({ requests }) {
-  const { categories, listings, who } = useApp(),
-    [q, update] = useSearchParams();
-  const get = (k) => q.get(k) || "";
-  const change = (k, v) => {
-    q.set(k, v);
-    update(q, { replace: true });
-  };
-  let list = listings.filter(
-    (l) =>
-      open(l) &&
-      l.kind === (requests ? "request" : "service") &&
-      (!get("cat") || l.category === get("cat")) &&
-      (!get("city") || (l.remote ? "Remote" : l.city) === get("city")) &&
-      (!get("available") || who(l.userID).available) &&
-      (!+get("max") || l.price <= +get("max")) &&
-      get("q")
-        .toLowerCase()
-        .split(" ")
-        .every((w) =>
-          [
-            l.title,
-            l.description,
-            l.area,
-            l.city,
-            l.category,
-            labels[categories.indexOf(l.category)],
-            who(l.userID).username,
-            ...l.skills,
-          ]
-            .join(" ")
-            .toLowerCase()
-            .includes(w),
-        ),
-  );
-  if (get("sort") === "urgent") list = list.filter((l) => l.urgent);
-  if (get("sort") === "price") list.sort((a, b) => a.price - b.price);
-  if (get("sort") === "fit")
-    list.sort((a, b) => (b.match?.score || 0) - (a.match?.score || 0));
-  return (
-    <section>
-      <div className="split">
-        <h1>{requests ? "Client briefs" : "Find services"}</h1>
-        <L className="btn" to={requests ? "/post/service" : "/post/request"}>
-          {requests ? "List a service" : "Post a brief"} <Plus size={18} />
-        </L>
-      </div>
-      <div className="row">
-        {requests ? (
-          <L className="chip" to="/requests?sort=urgent">
-            <Zap size={15} />
-            Urgent briefs
-          </L>
-        ) : (
-          <button
-            className={"chip " + (get("available") ? "active" : "")}
-            aria-pressed={!!get("available")}
-            onClick={() => change("available", get("available") ? "" : "1")}
-          >
-            Available now
-          </button>
-        )}
-        {q.toString() && (
-          <L to={requests ? "/requests" : "/browse"}>Clear filters</L>
-        )}
-      </div>
-      <form
-        className="filters"
-        onSubmit={(e) => {
-          e.preventDefault();
-          update(new URLSearchParams(new FormData(e.currentTarget)));
-        }}
-      >
-        {get("available") && <input type="hidden" name="available" value="1" />}
-        <input
-          type="search"
-          aria-label="Keywords"
-          name="q"
-          defaultValue={get("q")}
-          placeholder="Keywords or skills"
-        />
-        {[
-          ["cat", "Any category", categories],
-          [
-            "city",
-            "All locations",
-            [
-              "Remote",
-              ...new Set(listings.filter((l) => !l.remote).map((l) => l.city)),
-            ],
-          ],
-        ].map(([k, t, arr]) => (
-          <select key={k} name={k} aria-label={t} defaultValue={get(k)}>
-            <option value="">{t}</option>
-            {arr.map((x) => (
-              <option key={x}>{x}</option>
-            ))}
-          </select>
-        ))}
-        <input
-          name="max"
-          type="number"
-          min="1"
-          aria-label="Maximum USD"
-          placeholder="Max USD"
-          defaultValue={get("max")}
-        />
-        <select aria-label="Order" name="sort" defaultValue={get("sort")}>
-          <option value="">Newest</option>
-          <option value="price">Lowest price</option>
-          {requests && (
-            <>
-              <option value="fit">Best match</option>
-              <option value="urgent">Urgent only</option>
-            </>
-          )}
-        </select>
-        <button className="btn">Search</button>
-      </form>
-      {list.length ? (
-        <Cards list={list} />
-      ) : (
-        <Empty>
-          No open {requests ? "briefs" : "services"} here yet.{" "}
-          <L to={requests ? "/post/service" : "/post/request"}>
-            {requests ? "Create a service" : "Invite proposals with a brief"} →
-          </L>
-        </Empty>
-      )}
-    </section>
-  );
-}
-function Form({ submit, children, button = "Save", cls = "" }) {
-  const [pending, set] = state(false),
-    { say } = useApp();
-  return (
-    <form
-      className={"stack " + cls}
-      onSubmit={async (e) => {
-        e.preventDefault();
-        if (pending) return;
-        set(true);
-        const f = e.currentTarget;
-        try {
-          await submit(fields(f), f);
-        } catch (err) {
-          say(err.message);
-        } finally {
-          set(false);
-        }
-      }}
-    >
-      {children}
-      <button className="btn" disabled={pending}>
-        {pending ? "Working…" : button}
-      </button>
-    </form>
-  );
-}
-function F({ n, t, type = "text", v = "", options, optional, ...rest }) {
-  let p = { name: n, defaultValue: v, required: !optional, ...rest };
-  return (
-    <label>
-      {t}
-      {options ? (
-        <select {...p}>
-          {options.map((x) => (
-            <option key={x}>{x}</option>
-          ))}
-        </select>
-      ) : type === "area" ? (
-        <textarea rows={4} {...p} />
-      ) : (
-        <input type={type} {...p} />
-      )}
-    </label>
-  );
-}
-function Upload({ t = "Cover image", n = "cover" }) {
-  return (
-    <label>
-      {t} · optional
-      <input type="file" name={n} accept="image/jpeg,image/png,image/webp" />
-      <small>JPEG, PNG or WebP up to 5 MB</small>
-    </label>
-  );
-}
 function Auth({ join }) {
   const { me, loc, run, mailReady } = useApp();
+  const q = new URLSearchParams(loc.search);
+  const role = useParams().role || q.get("role");
   const next =
-    loc.pathname === "/join" || loc.pathname === "/login"
-      ? new URLSearchParams(loc.search).get("next") || "/work"
+    loc.pathname.startsWith("/join") || loc.pathname === "/login"
+      ? q.get("next")
       : loc.pathname;
   const route =
-    /^\/(work|post|item|order|edit|person|messages|profile|alerts|payments|admin)(\/[a-z0-9]+)?$/.test(
+    /^\/(work|post|item|order|edit|person|messages|profile|alerts|payments|admin|hire|find|live|more|proposals|services|jobs|onboard)(\/[a-z0-9]+)?$/.test(
       next,
     )
       ? next
-      : "/work";
+      : "";
+  if (join && !["client", "provider"].includes(role))
+    return (
+      <section className="narrow">
+        <h1>Join BasaBloom</h1>
+        <Choices next={route ? "?next=" + encodeURIComponent(route) : ""} />
+        <L to="/login">Sign in</L>
+      </section>
+    );
   if (me) return <L to="/work">Open workspace</L>;
   return (
     <section className="narrow panel">
       <h2>{join ? "Join BasaBloom" : "Sign in to continue"}</h2>
-      <p>Buy and sell from one account.</p>
+      <p>
+        {role === "provider"
+          ? "I offer services"
+          : role === "client"
+            ? "I need a service"
+            : "Buy and sell from one account."}
+      </p>
       {route === "/post/urgent" && (
         <p>
           Continue to choose a start time and match with available providers.
@@ -834,7 +670,21 @@ function Auth({ join }) {
       <Form
         button={join ? "Create account" : "Sign in"}
         submit={(b) =>
-          run("auth", { ...b, register: !!join }, route, "Welcome to BasaBloom")
+          run(
+            "auth",
+            { ...b, role, register: !!join },
+            (x) =>
+              !join && route
+                ? route + (route === "/alerts" ? loc.hash : "")
+                : !x.role
+                  ? "/work"
+                  : !x.ready
+                    ? "/onboard/" + x.role
+                    : x.role === "provider"
+                      ? "/find"
+                      : "/hire",
+            "Welcome to BasaBloom",
+          )
         }
       >
         {join && (
@@ -857,198 +707,15 @@ function Auth({ join }) {
         </p>
       )}
       <L
-        to={(join ? "/login" : "/join") + "?next=" + encodeURIComponent(route)}
+        to={
+          (join ? "/login" : "/join") +
+          "?next=" +
+          encodeURIComponent(route) +
+          (role ? "&role=" + role : "")
+        }
       >
         {join ? "Already registered? Sign in" : "New here? Create an account"} →
       </L>
-    </section>
-  );
-}
-function Terms({ i = "", pkg }) {
-  return (
-    <div className="trio">
-      {[
-        ["price", "Price (USD)", 1, 100000],
-        ["deliveryTime", "Days to deliver", 1, 365],
-        ["revisionNumber", "Revisions", 0, 20],
-      ].map(([n, t, min, max]) => (
-        <F
-          key={n}
-          n={n + i}
-          t={t}
-          type="number"
-          min={min}
-          max={max}
-          v={pkg?.[n] ?? (n === "revisionNumber" ? 1 : "")}
-        />
-      ))}
-    </div>
-  );
-}
-function Post() {
-  const { categories, me, run, listings } = useApp(),
-    { kind: mode, id } = useParams(),
-    old = listings.find(
-      (l) => l._id === id && l.userID === me._id && l.kind === "service",
-    ),
-    kind = id ? "service" : mode === "urgent" ? "request" : mode,
-    [urgent, urgency] = state(mode === "urgent"),
-    [site, onSite] = state(mode === "urgent" || (!!old && !old.remote)),
-    service = kind === "service",
-    [count, set] = state(old?.packages.length || 1);
-  if (id && !old) return <Empty />;
-  async function send(b) {
-    const packages = Array.from({ length: count }, (_, i) =>
-      Object.fromEntries(
-        ["title", "price", "shortDesc", "deliveryTime", "revisionNumber"].map(
-          (k) => [k, b[k + i]],
-        ),
-      ),
-    );
-    await run(
-      "listing",
-      {
-        ...b,
-        kind,
-        edit: id,
-        urgent,
-        packages,
-        cover: await read(b.cover),
-        remote: b.location === "Remote",
-      },
-      (x) => "/item/" + x.id,
-      "Published",
-    );
-  }
-  return (
-    <section className="narrow">
-      <h1>
-        {id
-          ? "Edit service"
-          : service
-            ? "List a service"
-            : urgent
-              ? "Find someone now"
-              : "Post a brief"}
-      </h1>
-      <p>
-        {service
-          ? "Show clients exactly what they will receive."
-          : urgent
-            ? "Choose a start time in Zimbabwe. We’ll alert available providers who match your brief. You choose who to hire."
-            : "Tell providers what you need and invite offers."}
-      </p>
-      <Form cls="panel" button="Publish" submit={send}>
-        <F
-          n="title"
-          v={old?.title}
-          t="Title"
-          minLength={5}
-          maxLength={120}
-          placeholder={
-            service
-              ? "I will design a brand identity"
-              : "Logo and stationery for a new café"
-          }
-        />
-        <F
-          n="description"
-          v={old?.description}
-          t="Description"
-          minLength={15}
-          type="area"
-          maxLength={3000}
-        />
-        <F n="category" v={old?.category} t="Category" options={categories} />
-        <F
-          n="skills"
-          v={old?.skills.join(", ")}
-          t="Skills · separate with commas"
-          placeholder="Logo design, illustration"
-          optional
-        />
-        <div className="duo">
-          <F
-            n="location"
-            v={site ? "On site" : "Remote"}
-            onChange={(e) => onSite(e.target.value === "On site")}
-            t="Work arrangement"
-            options={["Remote", "On site"]}
-          />
-          <F n="city" t="City" v={old?.city || me.city} />
-        </div>
-        <Upload />
-        {!service && (
-          <label>
-            <input
-              type="checkbox"
-              name="urgent"
-              checked={urgent}
-              onChange={(e) => urgency(e.target.checked)}
-            />
-            Find someone for a specific time
-          </label>
-        )}
-        {urgent && site && (
-          <F
-            n="area"
-            t="Suburb · optional"
-            placeholder="Borrowdale"
-            optional
-            maxLength={60}
-          />
-        )}
-        {!service && (
-          <small>
-            Briefs are public. Keep exact addresses and contact details private.
-          </small>
-        )}
-        {service ? (
-          <>
-            {Array.from({ length: count }, (_, i) => (
-              <fieldset key={i}>
-                <legend>Package {i + 1}</legend>
-                <F
-                  n={"title" + i}
-                  t="Name"
-                  v={
-                    old?.packages[i]?.title ||
-                    ["Basic", "Standard", "Premium"][i]
-                  }
-                />
-                <F
-                  n={"shortDesc" + i}
-                  t="Deliverables"
-                  v={old?.packages[i]?.shortDesc}
-                  maxLength={450}
-                />
-                <Terms i={i} pkg={old?.packages[i]} />
-              </fieldset>
-            ))}
-            <div className="row">
-              {count < 3 && (
-                <button type="button" onClick={() => set(count + 1)}>
-                  + Add package
-                </button>
-              )}
-              {count > 1 && (
-                <button type="button" onClick={() => set(count - 1)}>
-                  Remove last
-                </button>
-              )}
-            </div>
-          </>
-        ) : (
-          <div className="duo">
-            <F n="price" t="Budget (USD)" type="number" min={1} />
-            {urgent ? (
-              <F n="start" t="Start · Harare time" type="datetime-local" />
-            ) : (
-              <F n="deadline" t="Proposals close · Harare time" type="date" />
-            )}
-          </div>
-        )}
-      </Form>
     </section>
   );
 }
@@ -1073,13 +740,17 @@ function Report({ target }) {
 }
 function Person() {
   const { id } = useParams(),
-    { who, me, listings, reviews } = useApp(),
+    { who, me, listings, reviews, run } = useApp(),
     u = who(id);
   return (
     <section>
       <div className="panel">
         <div className="row">
-          {u.image && <img className="avatar big" src={pic(u.image)} alt="" />}
+          {u.image ? (
+            <img className="avatar big" src={pic(u.image)} alt="" />
+          ) : (
+            <b className="avatar big">{u.username[0]}</b>
+          )}
           <h2>
             {u.username} {u.verified && <CheckCircle2 />}
           </h2>
@@ -1091,7 +762,67 @@ function Person() {
           {u.available ? "Available for work" : "Availability unconfirmed"}{" "}
           <Rating id={id} />
         </p>
+        <h3>{u.title}</h3>
         <p>{u.description}</p>
+        <p className="pre">{u.services}</p>
+        {u.title && (
+          <p>
+            {[
+              u.experience,
+              u.mode,
+              u.areas,
+              u.languages,
+              u.usual,
+              u.rate ? money(u.rate) : "Negotiable",
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
+        )}
+        {u.link && (
+          <a href={u.link} target="_blank" rel="noreferrer">
+            Portfolio ↗
+          </a>
+        )}
+        {u.client && (
+          <div className="inset">
+            {u.client.logo && (
+              <img className="avatar" src={pic(u.client.logo)} alt="" />
+            )}
+            <b>{u.client.company || u.client.display}</b> · {u.client.city}
+            <p>
+              {u.client.industry} {u.client.companyBio}
+            </p>
+            <p>{u.client.description}</p>
+          </div>
+        )}
+        {me && me._id !== id && u.title && (
+          <div className="stack">
+            {listings
+              .filter(
+                (l) =>
+                  l.kind === "request" &&
+                  !l.urgent &&
+                  l.userID === me._id &&
+                  open(l),
+              )
+              .map((l) => (
+                <button
+                  key={l._id}
+                  onClick={() =>
+                    run(
+                      "invite",
+                      { to: id, id: l._id },
+                      null,
+                      "Invitation saved",
+                    )
+                  }
+                >
+                  Invite to {l.title} →
+                </button>
+              ))}
+          </div>
+        )}
         {me ? (
           me._id === id ? (
             <L to="/profile">Edit profile</L>
@@ -1126,71 +857,6 @@ function Person() {
     </section>
   );
 }
-function Offers({ listing }) {
-  const { orders, who } = useApp();
-  const [sort, set] = state("price");
-  const offers = orders
-    .filter(
-      (o) =>
-        o.gigID === listing._id && ["Pending", "Active"].includes(o.status),
-    )
-    .sort((a, b) => a[sort] - b[sort]);
-  return (
-    <div className="offers">
-      <h2>Compare offers · {offers.length}</h2>
-      {offers.length > 1 && (
-        <select
-          aria-label="Sort offers"
-          value={sort}
-          onChange={(e) => set(e.target.value)}
-        >
-          <option value="price">Lowest price</option>
-          <option value="deliveryTime">Fastest delivery</option>
-        </select>
-      )}
-      {!offers.length && (
-        <p>
-          New offers will appear here. You’ll get an alert when someone
-          responds.
-        </p>
-      )}
-      {offers.map((o) => (
-        <div className="event" key={o._id}>
-          <div className="row">
-            <L to={"/person/" + o.sellerID}>{who(o.sellerID).username}</L>
-            <Rating id={o.sellerID} />
-            <b>{money(o.price)}</b>
-          </div>
-          <p className="pre">{o.offer}</p>
-          <small>
-            {o.deliveryTime} days · {o.revisionNumber} revisions
-          </small>
-          <p>
-            <L to={"/order/" + o._id}>
-              Review {o.status === "Pending" ? "offer" : "order"}{" "}
-              <ArrowRight size={16} />
-            </L>
-          </p>
-        </div>
-      ))}
-      {!!listing.matches?.length && (
-        <>
-          <h3>Available matches</h3>
-          <small>
-            Nearby providers appear first. Availability is self-reported.
-          </small>
-          {listing.matches.map((id) => (
-            <div className="line" key={id}>
-              <L to={"/person/" + id}>{who(id).username}</L>
-              <small>{who(id).area || who(id).city}</small>
-              <L to={"/messages/" + id}>Message</L>
-            </div>
-          ))}
-        </>
-      )}
-    </div>
-  );
-}
 function Detail() {
   const { id } = useParams(),
     { me, listings, who, run, reviews, orders, commission } = useApp(),
@@ -1211,7 +877,7 @@ function Detail() {
       <div className="columns">
         <div>
           <p className="green">
-            {l.urgent && "Urgent · "}
+            {l.urgent && "Quick Job · "}
             {l.category} · {l.remote ? "Remote" : l.city}
           </p>
           <h1>{l.title}</h1>
@@ -1236,6 +902,14 @@ function Detail() {
                 ★ {r.review.star}/5 · {r.review.description}
               </p>
             ))}
+          {!service && (
+            <p>
+              {l.preferred?.length
+                ? "Preferred · " + l.preferred.join(", ")
+                : ""}{" "}
+              {l.experience}
+            </p>
+          )}
           {owner && !service && <Offers listing={l} />}
           {me && !owner && <Report target={"item/" + id} />}
         </div>
@@ -1261,7 +935,15 @@ function Detail() {
             </>
           ) : (
             <>
-              <h2>{money(l.price)} budget</h2>
+              <h2>
+                {l.minPrice ? money(l.minPrice) + " – " : ""}
+                {money(l.price)} budget
+              </h2>
+              {l.urgent && (
+                <p>
+                  {l.duration || 60} minutes · Offers close {time(l.deadline)}
+                </p>
+              )}
               {l.start ? (
                 <p>
                   Starts {time(l.start)}
@@ -1269,13 +951,28 @@ function Detail() {
                   {l.remote
                     ? "Remote"
                     : [l.area, l.city].filter(Boolean).join(", ")}{" "}
-                  · Offers close at start
+                  {l.end && l.end !== l.start
+                    ? " · Latest start " + time(l.end)
+                    : ""}
                 </p>
               ) : (
                 <p>Closes {day(l.deadline)}</p>
               )}
             </>
           )}
+          {l.urgent &&
+            me?.roles?.provider &&
+            !owner &&
+            !pending &&
+            !me.passed?.includes(id) && (
+              <button
+                onClick={() =>
+                  run("pass/" + id, {}, "/requests?tab=quick", "Passed")
+                }
+              >
+                Pass
+              </button>
+            )}
           {owner ? (
             <>
               <p>You published this {service ? "service" : "brief"}.</p>
@@ -1284,10 +981,13 @@ function Detail() {
                   <L to={"/edit/" + id}>Edit service →</L>
                 </p>
               )}
-              {!l.awarded && (
+              {!l.awarded && !l.closed && !l.expired && (
                 <button
                   className="btn"
                   onClick={() =>
+                    (!l.open ||
+                      service ||
+                      confirm("Pause and cancel pending offers?")) &&
                     run("listing/" + id + "/toggle", { open: !l.open })
                   }
                 >
@@ -1302,10 +1002,11 @@ function Detail() {
             <p>Closed</p>
           ) : pending && !service ? (
             <L to={"/order/" + pending._id}>View your offer →</L>
+          ) : me && !me.roles?.[service ? "client" : "provider"] ? (
+            <Gate role={service ? "client" : "provider"} />
           ) : me && l.urgent && !l.match ? (
             <p>
-              This request needs an available provider with matching skills and
-              location. <L to="/profile">View profile settings</L>
+              {l.restriction} · <L to="/find">Availability settings</L>
             </p>
           ) : !me ? (
             <p>
@@ -1313,14 +1014,22 @@ function Detail() {
                 Sign in to {service ? "order" : "send an offer"}
               </L>
             </p>
+          ) : l.urgent ? (
+            <QuickReply listing={l} token={key} />
           ) : (
             <>
               <Form
                 button={service ? "Request order" : "Submit proposal"}
-                submit={(b) =>
+                submit={async (b) =>
                   run(
                     "order",
-                    { ...b, key, listing: id, package: p?._id },
+                    {
+                      ...b,
+                      sample: await read(b.sample),
+                      key,
+                      listing: id,
+                      package: p?._id,
+                    },
                     (x) => "/order/" + x.id,
                     "Sent",
                   )
@@ -1336,7 +1045,12 @@ function Detail() {
                   type="area"
                   minLength={5}
                 />
-                {!service && <Terms />}
+                {!service && (
+                  <>
+                    <Terms />
+                    <Upload n="sample" t="Private sample" />
+                  </>
+                )}
                 {!service && !!commission && (
                   <label>
                     <input type="checkbox" required name="acceptFee" />I agree
@@ -1349,6 +1063,11 @@ function Detail() {
                   directly. BasaBloom does not hold funds.
                 </small>
               </Form>
+              {service && (
+                <L to={"/messages/" + l.userID + "?quote=" + id}>
+                  Request a custom quote →
+                </L>
+              )}
               <L to={"/messages/" + l.userID}>
                 <MessageCircle size={18} /> Message {u.username}
               </L>
@@ -1387,19 +1106,17 @@ function Work() {
           {admin && <L to="/admin">Moderation</L>}
         </div>
       </div>
+      {Object.entries(me.drafts || {}).map(([role, d]) => (
+        <div className="inset" key={role}>
+          Step {d.step + 1} of 4 ·{" "}
+          <L to={"/onboard/" + role}>Resume {role} setup →</L>
+        </div>
+      ))}
       <p>
         Welcome, {me.username}. <L to="/payments">Payment records</L> ·{" "}
         <L to="/profile">Edit profile & alerts →</L>
       </p>
-      <button
-        className={"chip " + (me.available ? "active" : "")}
-        onClick={() => run("availability", { available: !me.available })}
-        aria-pressed={me.available}
-      >
-        {me.available
-          ? "Available for work · Pause"
-          : "Unavailable · Set available"}
-      </button>
+      <Presence />
       <Stats
         items={[
           [
@@ -1549,10 +1266,17 @@ function Order() {
               : ""),
         };
         if (!prompt[t] || window.confirm(prompt[t]))
-          send(t, { acceptFee: t === "Accept" && !!o.commission });
+          send(t, {
+            price: o.price,
+            acceptFee: t === "Accept" && !!o.commission,
+          });
       }}
     >
-      {t}
+      {t === "Cancel" && o.kind === "request"
+        ? buyer
+          ? "Decline"
+          : "Withdraw proposal"
+        : t}
     </button>
   );
   const note = (t) => (
@@ -1594,6 +1318,15 @@ function Order() {
     <section>
       <L to="/work">← Workspace</L>
       <h1>{o.title}</h1>
+      {o.kind === "request" && !buyer && s === "Pending" && (
+        <p className="green">Response sent · Waiting for client</p>
+      )}
+      {o.eta && <p>ETA · {o.eta}</p>}
+      {o.sample && (
+        <a target="_blank" rel="noreferrer" href={pic(o.sample)}>
+          Work sample ↗
+        </a>
+      )}
       <div className="columns">
         <div>
           <div className="row">
@@ -1651,11 +1384,14 @@ function Order() {
             <>
               <p>
                 Waiting for{" "}
-                {buyer === (o.kind === "request") ? "you" : "the other party"}{" "}
+                {buyer === (o.kind === "request" || !!o.custom)
+                  ? "you"
+                  : "the other party"}{" "}
                 to confirm the scope and price.
               </p>
               <div className="row">
-                {buyer === (o.kind === "request") && action("Accept")}
+                {buyer === (o.kind === "request" || !!o.custom) &&
+                  action("Accept")}
                 {action("Cancel")}
               </div>
             </>
@@ -1805,84 +1541,7 @@ function Profile() {
         )}
       </details>
       <Portfolio items={me.portfolio} edit />
-      <Form
-        cls="panel"
-        submit={async (b, f) =>
-          run("profile", {
-            ...b,
-            categories: new FormData(f).getAll("categories"),
-            available: !!b.available,
-            remote: !!b.remote,
-            alerts: !!b.alerts,
-            emailAlerts: !!b.emailAlerts,
-            image: await read(b.image),
-          })
-        }
-      >
-        {mailReady && me.emailConfirmed && (
-          <label>
-            <input
-              name="emailAlerts"
-              type="checkbox"
-              defaultChecked={me.emailAlerts}
-            />
-            Email me about account activity
-          </label>
-        )}
-        <F n="username" t="Public name" v={me.username} />
-        <F n="city" t="City" v={me.city} />
-        <F
-          n="area"
-          t="Public service suburb · optional"
-          v={me.area}
-          optional
-          maxLength={60}
-        />
-        <Upload n="image" t="Profile photo" />
-        <F
-          n="description"
-          t="About your work"
-          type="area"
-          v={me.description}
-          optional
-        />
-        <F
-          n="skills"
-          t="Skills, comma separated"
-          v={me.skills.join(", ")}
-          optional
-        />
-        <fieldset>
-          <legend>Services you provide</legend>
-          <div className="row">
-            {categories.map((c) => (
-              <label key={c}>
-                <input
-                  type="checkbox"
-                  name="categories"
-                  value={c}
-                  defaultChecked={me.categories.includes(c)}
-                />
-                {c}
-              </label>
-            ))}
-          </div>
-        </fieldset>
-        {[
-          ["available", "Available for new work"],
-          ["remote", "Accept remote projects"],
-          ["alerts", "Notify me about matching briefs"],
-        ].map(([k, t]) => (
-          <label key={k}>
-            <input type="checkbox" name={k} defaultChecked={me[k]} />
-            {t}
-          </label>
-        ))}
-        <small>
-          Your public profile includes your name, photo, bio, city,
-          availability, categories and skills. Your email is private.
-        </small>
-      </Form>
+      <Preferences />
       <details>
         <summary>Change password</summary>
         <Form
@@ -1911,7 +1570,12 @@ function Profile() {
 }
 function Messages() {
   const { id } = useParams(),
-    { me, messages, who, run } = useApp(),
+    { me, messages, who, run, loc, listings, commission, orders } = useApp(),
+    [token] = state(() => crypto.randomUUID()),
+    services = listings.filter(
+      (l) => l.userID === me._id && l.kind === "service" && open(l),
+    ),
+    quoteId = new URLSearchParams(loc.search).get("quote"),
     others = [
       ...new Set(
         [
@@ -1963,8 +1627,68 @@ function Messages() {
                   f.reset();
               }}
             >
-              <F n="text" t="Message" maxLength={2000} />
+              <F
+                n="text"
+                t="Message"
+                maxLength={2000}
+                v={
+                  quoteId
+                    ? "Could you quote for " +
+                      (listings.find((l) => l._id === quoteId)?.title ||
+                        "a custom package") +
+                      "? "
+                    : ""
+                }
+              />
             </Form>
+            {orders
+              .filter((o) => o.custom && [o.buyerID, o.sellerID].includes(id))
+              .map((o) => (
+                <p key={o._id}>
+                  <L to={"/order/" + o._id}>
+                    Custom quote · {money(o.price)} · {o.status}
+                  </L>
+                </p>
+              ))}
+            {!!services.length && messages.some((m) => m.userID === id) && (
+              <details>
+                <summary>Send a custom quote</summary>
+                <Form
+                  button="Send quote"
+                  submit={(v) =>
+                    run(
+                      "custom",
+                      { ...v, key: token, to: id },
+                      (x) => "/order/" + x.id,
+                    )
+                  }
+                >
+                  <label>
+                    Service
+                    <select name="listing">
+                      {services.map((l) => (
+                        <option value={l._id} key={l._id}>
+                          {l.title}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <F
+                    n="scope"
+                    t="Agreed deliverables"
+                    type="area"
+                    minLength={5}
+                  />
+                  <Terms />
+                  {!!commission && (
+                    <label>
+                      <input required type="checkbox" name="acceptFee" />I
+                      accept the {commission}% fee
+                    </label>
+                  )}
+                </Form>
+              </details>
+            )}
             <Report target={"person/" + id} />
           </div>
         )}
@@ -1972,8 +1696,30 @@ function Messages() {
     </section>
   );
 }
+function AlertPages() {
+  const { noticePage, hasMoreNotices } = useApp();
+  return (
+    <div className="row">
+      {noticePage > 1 && <L to={"/alerts?page=" + (noticePage - 1)}>Newer</L>}
+      {hasMoreNotices && <L to={"/alerts?page=" + (noticePage + 1)}>Older</L>}
+    </div>
+  );
+}
 function Alerts() {
-  const { run, notices } = useApp();
+  const { run, notices, loc, navigate } = useApp();
+  const target = loc.hash.slice(1);
+  effect(() => {
+    if (!/^[a-f0-9]{24}$/.test(target)) return;
+    let active = true;
+    api("seen", { id: target })
+      .then((result) => {
+        if (active && result.path) navigate(result.path, { replace: true });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [target]);
   return (
     <section className="narrow">
       <div className="split">
@@ -1982,7 +1728,12 @@ function Alerts() {
       </div>
       {notices.length ? (
         notices.map((n) => (
-          <L className="line" key={n._id} to={n.path}>
+          <L
+            className="line"
+            key={n._id}
+            to={n.path}
+            onClick={() => !n.seen && run("seen", { id: n._id }, null, "")}
+          >
             {!n.seen && "● "}
             {n.text}
             <small>{day(n.createdAt)}</small>
@@ -1991,6 +1742,7 @@ function Alerts() {
       ) : (
         <Empty>No updates yet.</Empty>
       )}
+      <AlertPages />
     </section>
   );
 }
@@ -2206,7 +1958,11 @@ function Access() {
             run(
               "access",
               { ...b, token: key, type },
-              type === "verify" && me ? "/profile" : "/login",
+              type === "verify" && me
+                ? me.portal && !me.roles?.[me.portal]
+                  ? "/onboard/" + me.portal
+                  : "/profile"
+                : "/login",
               type === "verify"
                 ? "Email confirmed"
                 : "Password changed. Sign in again.",
@@ -2220,57 +1976,6 @@ function Access() {
       )}
       <L to="/login">Return to sign in</L>
     </section>
-  );
-}
-function Portfolio({ items = [], edit = false }) {
-  const { run } = useApp();
-  if (!items.length && !edit) return null;
-  return (
-    <>
-      <h2>Portfolio</h2>
-      <div className={edit ? "duo" : "cards"}>
-        {items.map((i) => (
-          <article key={i._id}>
-            <a target="_blank" rel="noreferrer" href={pic(i.image)}>
-              <img className="cover" src={pic(i.image)} alt={i.title} />
-            </a>
-            <div className="pad">
-              <b>{i.title}</b>
-              <p>{i.description}</p>
-              {edit && (
-                <button onClick={() => run("portfolio", { remove: i._id })}>
-                  Remove
-                </button>
-              )}
-            </div>
-          </article>
-        ))}
-      </div>
-      {edit && items.length < 8 && (
-        <details>
-          <summary>Add a portfolio piece</summary>
-          <Form
-            button="Publish work"
-            submit={async (b, f) => {
-              if (await run("portfolio", { ...b, image: await read(b.image) }))
-                f.reset();
-            }}
-          >
-            <F n="title" t="Project title" />
-            <F n="description" t="Your contribution" maxLength={320} />
-            <label>
-              Public image · up to 5 MB
-              <input
-                required
-                type="file"
-                accept="image/png,image/jpeg,image/webp"
-                name="image"
-              />
-            </label>
-          </Form>
-        </details>
-      )}
-    </>
   );
 }
 function Block({ id }) {

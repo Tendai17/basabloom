@@ -530,6 +530,18 @@ function Pages() {
           </div>
         </div>
       </header>
+      <div className="wrap bridge">
+        {__LIVE_URL__ ? (
+          <a href={__LIVE_URL__}>
+            Open live marketplace <ArrowUpRight size={16} />
+          </a>
+        ) : (
+          <small>
+            Offline tools · Save documents on this device and share by link.
+            Live accounts and bookings require the marketplace server.
+          </small>
+        )}
+      </div>
       {update && (
         <aside>
           Update ready. Save your work, then{" "}

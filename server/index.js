@@ -1,3 +1,8 @@
+import { registerProfiles } from "./profiles.js";
+import { hasContact, registerAssist } from "./assist.js";
+import { catalogue } from "./feed.js";
+import { afterCommit } from "./models.js";
+import { jobEvents, jobTerms, schedule } from "./jobs.js";
 import { registerMail, mailReady, sendAlert } from "./mail.js";
 import {
   postgres,
@@ -22,7 +27,20 @@ import { randomUUID, randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { User, Report, Listing, Message, Notice, Order } from "./models.js";
-import { quote, categories, fit, tags, str, number, check } from "./domain.js";
+import {
+  quote,
+  categories,
+  active,
+  allowed,
+  available,
+  quickGate,
+  requireRole,
+  complete,
+  tags,
+  str,
+  number,
+  check,
+} from "./domain.js";
 const env = process.env,
   prod = env.NODE_ENV === "production";
 let secret = env.JWT_SECRET;
@@ -65,10 +83,53 @@ function signal(user) {
     res.flush?.();
   }
 }
-async function notify(user, text, path) {
-  sendAlert(user).catch(() => console.error("Email alert failed"));
-  const n = await Notice.create({ user, text, path, seen: false });
+function broadcast() {
+  for (const id of streams.keys()) signal(id);
+}
+async function notify(user, text, path, type = "update", unique) {
+  const eventKey = unique ? user + ":" + unique : undefined;
+  const n = await Notice.create(
+    {
+      user,
+      text,
+      path,
+      type,
+      entity: path.split("/").at(-1),
+      eventKey,
+      seen: false,
+    },
+    !!unique,
+  );
+  if (n)
+    afterCommit(() =>
+      dispatch(n).catch(() => console.error("Notification delivery failed")),
+    );
+}
+const { publish, refresh, retire, sweep } = jobEvents(notify, broadcast);
+let sweeping = false;
+async function cleanup() {
+  if (sweeping) return;
+  sweeping = true;
+  try {
+    await sweep();
+  } finally {
+    sweeping = false;
+  }
+}
+await cleanup();
+setInterval(
+  () => cleanup().catch(() => console.error("Expiry retry pending")),
+  15000,
+).unref();
+async function dispatch(n) {
+  const user = n.user;
   signal(user);
+  if (
+    (await User.get(user))?.roles?.client?.notifications === false &&
+    ["offer", "expiry"].includes(n.type)
+  )
+    return;
+  sendAlert(user).catch(() => console.error("Email alert failed"));
   if (vapid)
     for (const d of await db.all(
       `SELECT * FROM basabloom.devices WHERE "user"=?`,
@@ -119,7 +180,7 @@ api.use(
     }
     next();
   },
-  rateLimit({ windowMs: 60000, limit: 240 }),
+  rateLimit({ windowMs: 60000, limit: 900 }),
   express.json({ limit: "8mb" }),
 );
 api.use(async (req, res, next) => {
@@ -158,7 +219,14 @@ api.post(
     );
     let u;
     if (b.register === true) {
+      check(
+        !hasContact([b.username, b.city].join(" ")),
+        "Use a public name and town without private contact details",
+      );
       u = await User.create({
+        portal: b.role === "provider" ? "provider" : "client",
+        roles: {},
+        drafts: {},
         skills: [],
         categories: [],
         blocked: [],
@@ -183,6 +251,10 @@ api.post(
         401,
       );
     }
+    if (["provider", "client"].includes(b.role) && b.role !== u.portal) {
+      u.portal = b.role;
+      await User.save(u);
+    }
     const sid = randomUUID(),
       maxAge = 7 * 86400000;
     await db.run(
@@ -197,77 +269,19 @@ api.post(
         jwt.sign({ sub: u._id, sid }, secret, { expiresIn: "7d" }),
         { httpOnly: true, sameSite: "lax", secure: prod, maxAge },
       )
-      .json({ id: u._id });
+      .json({
+        id: u._id,
+        role: u.portal,
+        ready: !!u.portal && complete(u, u.portal),
+      });
   },
 );
 registerMail(api);
 const participant = (o, id) => o && (o.buyerID === id || o.sellerID === id);
-const allowed = (a, b) =>
-  a &&
-  b &&
-  !a.disabled &&
-  !b.disabled &&
-  !a.blocked.includes(b._id) &&
-  !b.blocked.includes(a._id);
-const active = (l) =>
-  l &&
-  l.open &&
-  !l.hidden &&
-  (!l.deadline || Date.parse(l.deadline) > Date.now());
-const publicUser = ({
-  _id,
-  username,
-  image,
-  verified,
-  portfolio,
-  city,
-  area,
-  description,
-  categories,
-  skills,
-  available,
-  remote,
-}) => ({
-  _id,
-  username,
-  image,
-  verified,
-  portfolio,
-  city,
-  area,
-  description,
-  categories,
-  skills,
-  available,
-  remote,
-});
 api.get("/state", async (req, res) => {
   const me = req.me,
     id = me?._id;
-  const all = new Map(
-    (
-      await User.list(
-        "coalesce(CAST(doc->>'disabled' AS TEXT),'false') NOT IN ('1','true')",
-      )
-    ).map((u) => [u._id, u]),
-  );
-  const users = [...all.values()].map(publicUser);
-  const listings = (
-    await Listing.list(
-      "coalesce(CAST(doc->>'hidden' AS TEXT),'false') NOT IN ('1','true') ORDER BY rowid DESC",
-    )
-  )
-    .filter((l) => all.has(l.userID) && (l.userID === id || active(l)))
-    .map((l) => ({
-      ...l,
-      match:
-        me &&
-        l.userID !== id &&
-        l.kind === "request" &&
-        allowed(me, all.get(l.userID))
-          ? fit(me, l)
-          : null,
-    }));
+  const { output, project } = await catalogue(me, req.query);
   const reviews = (
     await Order.list("doc->>'status'='Completed' AND doc->'review' IS NOT NULL")
   ).map(({ _id, sellerID, gigID, review, createdAt }) => ({
@@ -282,31 +296,29 @@ api.get("/state", async (req, res) => {
     categories,
     mailReady,
     vapid,
-    listings,
-    users,
+    ...output,
     reviews,
     commission: env.COMMISSION_PERCENT === "10" ? 10 : 0,
   };
   if (me) {
-    for (const l of listings) {
-      if (l.urgent && l.userID === id && active(l)) {
-        l.matches = users
-          .filter(
-            (u) => u._id !== id && allowed(me, all.get(u._id)) && fit(u, l),
-          )
-          .sort(
-            (a, b) =>
-              Number(fit(b, l).nearby) - Number(fit(a, l).nearby) ||
-              fit(b, l).score - fit(a, l).score,
-          )
-          .map((u) => u._id);
-      }
-    }
-  }
-  if (me) {
     const { password, ...safe } = me;
+    const noticePage = Math.min(
+      100000,
+      Math.max(1, parseInt(req.query.noticePage) || 1),
+    );
+    const notices = await Notice.list(
+      "doc->>'user'=? ORDER BY rowid DESC LIMIT 51 OFFSET ?",
+      id,
+      (noticePage - 1) * 50,
+    );
     Object.assign(data, {
-      me: safe,
+      me: { ...safe, available: available(me) },
+      unread: (
+        await db.get(
+          "SELECT CAST(count(*) AS INTEGER) n FROM basabloom.notices WHERE doc->>'user'=? AND CAST(doc->>'seen' AS TEXT) IN ('0','false')",
+          id,
+        )
+      ).n,
       admin: req.admin,
       orders: (
         await Order.list(
@@ -315,10 +327,9 @@ api.get("/state", async (req, res) => {
           id,
         )
       ).map((o) => publicOrder(o, id)),
-      notices: await Notice.list(
-        "doc->>'user'=? ORDER BY rowid DESC LIMIT 100",
-        id,
-      ),
+      notices: notices.slice(0, 50),
+      noticePage,
+      hasMoreNotices: notices.length > 50,
       messages: await Message.list(
         "doc->>'userID'=? OR doc->>'to'=? ORDER BY rowid",
         id,
@@ -382,6 +393,9 @@ api.get("/state", async (req, res) => {
       };
     }
   }
+  data.users = project(data);
+  const ids = new Set(data.users.map((u) => u._id));
+  data.reviews = data.reviews.filter((r) => ids.has(r.sellerID));
   res.json(data);
 });
 api.get("/assets/:id", async (req, res) => {
@@ -435,11 +449,8 @@ api.get("/events", async (req, res) => {
     if (!group.size) streams.delete(id);
   });
 });
-api.post("/availability", async ({ me, body }, res) => {
-  me.available = body.available === true;
-  await User.save(me);
-  res.json({});
-});
+registerProfiles(api, asset, refresh);
+registerAssist(api);
 api.post("/logout", async (req, res) => {
   await db.run(`DELETE FROM basabloom.sessions WHERE sid=?`, req.sid);
   if (typeof req.body.endpoint === "string")
@@ -563,12 +574,21 @@ api.post("/portfolio", async ({ me, body: b }, res) => {
     );
   } else {
     check(b.image, "Choose an image");
+    check(
+      !hasContact([b.title, b.description].join(" ")),
+      "Remove contacts and exact addresses",
+    );
     const title = str(b.title, 2, 90),
       description = str(b.description, 1, 320);
     const image = await asset(me._id, b.image);
     me = await User.get(me._id);
     check(me.portfolio.length < 8, "Limit of eight portfolio pieces");
-    me.portfolio.push({ _id: newId(), title, description, image });
+    const link = b.link ? str(b.link, 8, 250) : "";
+    check(
+      !link || (/^https:\/\//.test(link) && URL.canParse(link)),
+      "Choose an HTTPS link",
+    );
+    me.portfolio.push({ _id: newId(), title, description, image, link });
   }
   await User.save(me);
   res.json({});
@@ -602,20 +622,42 @@ api.post("/profile", async ({ body: b, me }, res) => {
     description: str(b.description, 0, 900),
     skills: tags(b.skills),
     categories: b.categories,
-    available: b.available === true,
+    available: false,
     remote: b.remote === true,
     alerts: b.alerts === true,
     emailAlerts: !!(b.emailAlerts && me.emailConfirmed),
   });
+  check(
+    !me.roles?.provider && !me.roles?.client,
+    "Edit your role profile instead",
+    409,
+  );
   if (image) me.image = image;
   await User.save(me);
   res.json({});
 });
-api.post("/listing", async ({ body: b, me }, res) => {
+api.post("/draft", async ({ me, body: b }, res) => {
+  check(["service", "request"].includes(b.kind));
+  const draft = {};
+  for (const [k, v] of Object.entries(b.fields || {})) {
+    check(
+      /^[a-zA-Z][a-zA-Z0-9]{0,30}$/.test(k) &&
+        typeof v === "string" &&
+        v.length <= 3000,
+    );
+    draft[k] = v;
+  }
+  check(JSON.stringify(draft).length <= 16000);
+  me.composer = { ...me.composer, [b.kind]: draft };
+  await User.save(me);
+  res.json({});
+});
+api.post("/listing", async ({ me, body: b }, res) => {
   check(
     ["service", "request"].includes(b.kind) && categories.includes(b.category),
     "Choose a category",
   );
+  requireRole(me, b.kind === "request" ? "client" : "provider");
   const data = {
     kind: b.kind,
     open: true,
@@ -642,69 +684,107 @@ api.post("/listing", async ({ body: b, me }, res) => {
     }));
     data.price = Math.min(...data.packages.map((p) => p.price));
   } else {
-    data.urgent = b.urgent === true;
-    data.price = number(b.price);
-    data.deadline = new Date(b.deadline + "T23:59:59+02:00");
-    if (data.urgent) {
-      check(
-        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(b.start),
-        "Choose a start time",
-      );
-      data.start = new Date(b.start + ":00+02:00");
-      data.deadline = data.start;
-      data.area = data.remote ? "" : str(b.area || "", 0, 60);
-    }
-    check(
-      data.deadline > Date.now(),
-      "Choose a future closing date or start time",
-    );
+    Object.assign(data, jobTerms(b));
   }
-  if (b.cover) data.cover = await asset(me._id, b.cover);
-  if (b.edit) {
-    check(b.kind === "service", "Only service packages can be edited");
-    const l = await Listing.get(str(b.edit, 24, 24));
-    check(
-      l && l.kind === "service" && l.userID === me._id && !l.hidden,
-      "Service unavailable",
-      404,
-    );
-    await Listing.save({ ...l, ...data, open: l.open });
-    return res.json({ id: l._id });
-  }
-  const l = await Listing.create(data);
-  if (l.kind === "request") {
-    for (const u of await User.list(
-      "CAST(doc->>'available' AS TEXT) IN ('1','true') AND CAST(doc->>'alerts' AS TEXT) IN ('1','true') AND coalesce(CAST(doc->>'disabled' AS TEXT),'false') NOT IN ('1','true')",
-    )) {
-      const m = fit(u, l);
-      if (
-        m &&
-        u._id !== me._id &&
-        !u.blocked.includes(me._id) &&
-        !me.blocked.includes(u._id)
-      )
-        await notify(
-          u._id,
-          (l.urgent ? "Urgent request • " : "New brief • ") +
-            l.title +
-            " — " +
-            m.reason,
-          "/item/" + l._id,
-        );
-    }
-  }
-  res.json({ id: l._id });
-});
-api.post("/listing/:id/toggle", async ({ params, me, body }, res) => {
-  const l = await Listing.get(params.id);
   check(
-    l && l.userID === me._id && !l.awarded && !l.hidden,
-    "This listing cannot be changed",
+    !hasContact(
+      [
+        data.title,
+        data.description,
+        data.area,
+        data.city,
+        ...data.skills,
+        ...(data.preferred || []),
+        data.experience,
+        ...data.packages.flatMap((p) => [p.title, p.shortDesc]),
+      ].join(" "),
+    ),
+    "Remove contact details and exact addresses before publishing",
+  );
+  if (b.cover) data.cover = await asset(me._id, b.cover);
+  const id = await transaction(async () => {
+    let l;
+    if (b.edit) {
+      l = await Listing.get(str(b.edit, 24, 24), true);
+      check(
+        l &&
+          l.kind === b.kind &&
+          l.userID === me._id &&
+          !l.awarded &&
+          !l.hidden,
+        "Listing unavailable",
+        409,
+      );
+      if (l.kind === "request")
+        await retire(l, "Brief updated • submit new terms");
+      const open = l.kind === "service" ? l.open : true;
+      Object.assign(l, data, {
+        open,
+        expired: false,
+        closed: false,
+        version: (l.version || 1) + 1,
+      });
+      await Listing.save(l);
+    } else l = await Listing.create({ ...data, version: 1 });
+    const u = await User.get(me._id, true);
+    if (u.composer?.[b.kind]) {
+      delete u.composer[b.kind];
+      await User.save(u);
+    }
+    await publish(l, u);
+    return l._id;
+  });
+  res.json({ id });
+});
+api.post("/listing/:id/toggle", async ({ params, me, body: b }, res) => {
+  await transaction(async () => {
+    const l = await Listing.get(params.id, true);
+    check(
+      l && l.userID === me._id && !l.awarded && !l.hidden && !l.closed,
+      "Listing unavailable",
+      409,
+    );
+    l.open = b.open === true;
+    l.closed = !l.open && b.close === true;
+    if (l.open) requireRole(me, l.kind === "service" ? "provider" : "client");
+    check(!l.open || active(l), "This brief has expired");
+    if (!l.open && l.kind === "request")
+      await retire(l, l.closed ? "Job cancelled" : "Job paused");
+    await Listing.save(l);
+    await publish(l, me);
+  });
+  res.json({});
+});
+api.post("/pass/:id", async ({ params, me }, res) => {
+  requireRole(me, "provider");
+  const l = await Listing.get(params.id);
+  check(active(l) && l.urgent && l.userID !== me._id);
+  me.passed = [...new Set([...(me.passed || []), l._id])];
+  await User.save(me);
+  res.json({});
+});
+api.post("/invite", async ({ me, body: b }, res) => {
+  requireRole(me, "client");
+  const l = await Listing.get(str(b.id, 24, 24)),
+    to = await User.get(str(b.to, 24, 24));
+  check(
+    active(l) &&
+      l.userID === me._id &&
+      l.kind === "request" &&
+      !l.urgent &&
+      to?._id !== me._id &&
+      allowed(me, to) &&
+      complete(to, "provider"),
+    "Invitation unavailable",
     409,
   );
-  l.open = body.open === true;
-  check(!l.open || active(l), "This brief has expired");
-  await Listing.save(l);
+  await notify(
+    to._id,
+    "Invitation • " + l.title,
+    "/item/" + l._id,
+    "invitation",
+    "invite-" + l._id + "-" + (l.version || 1),
+  );
   res.json({});
 });
 api.post("/save/:id", async ({ params, me, body }, res) => {
@@ -719,22 +799,43 @@ api.post("/message", async ({ body: b, me }, res) => {
     "Messaging unavailable",
     403,
   );
-  await Message.create({
-    to,
-    thread: [me._id, to].sort().join(":"),
-    userID: me._id,
-    description: str(b.text, 1, 2000),
+  await transaction(async () => {
+    await Message.create({
+      to,
+      thread: [me._id, to].sort().join(":"),
+      userID: me._id,
+      description: str(b.text, 1, 2000),
+    });
+    await notify(
+      to,
+      "New message from " + me.username,
+      "/messages/" + me._id,
+      "message",
+    );
   });
-  await notify(to, "New message from " + me.username, "/messages/" + me._id);
   res.json({});
 });
-api.post("/seen", async ({ me }, res) => {
-  await db.run(
-    postgres
-      ? "UPDATE basabloom.notices SET doc=jsonb_set(doc,'{seen}','true'::jsonb) WHERE doc->>'user'=?"
-      : "UPDATE basabloom.notices SET doc=json_set(doc,'$.seen',json('true')) WHERE doc->>'user'=?",
-    me._id,
-  );
+api.post("/seen", async ({ me, body }, res) => {
+  if (body.id) {
+    const path = await transaction(async () => {
+      const n = await Notice.get(str(body.id, 24, 24), true);
+      check(n?.user === me._id, "Unknown alert", 404);
+      if (!n.seen) {
+        n.seen = true;
+        await Notice.save(n);
+      }
+      return n.path;
+    });
+    signal(me._id);
+    return res.json({ path });
+  } else
+    await db.run(
+      postgres
+        ? "UPDATE basabloom.notices SET doc=jsonb_set(doc,'{seen}','true'::jsonb) WHERE doc->>'user'=?"
+        : "UPDATE basabloom.notices SET doc=json_set(doc,'$.seen',json('true')) WHERE doc->>'user'=?",
+      me._id,
+    );
+  signal(me._id);
   res.json({});
 });
 api.post("/report", async ({ me, body }, res) => {
@@ -835,6 +936,67 @@ api.post("/admin", async ({ admin, body: b }, res) => {
   res.json({});
 });
 payments(app, api, notify);
+api.post("/custom", async ({ me, body: b }, res) => {
+  requireRole(me, "provider");
+  const id = str(b.listing, 24, 24),
+    to = str(b.to, 24, 24);
+  const receipt = me._id + ":" + str(b.key, 8, 80);
+  const order = await transaction(async () => {
+    const l = await Listing.get(id, true);
+    const [existing] = await Order.list("doc->>'receipt'=?", receipt);
+    if (existing) return existing;
+    const buyer = await User.get(to, true);
+    check(
+      l?.kind === "service" &&
+        l.userID === me._id &&
+        active(l) &&
+        allowed(me, buyer) &&
+        me._id !== to,
+      "Service unavailable",
+      409,
+    );
+    requireRole(buyer, "client");
+    check(
+      (
+        await Message.list(
+          "doc->>'userID'=? AND doc->>'to'=? LIMIT 1",
+          to,
+          me._id,
+        )
+      ).length,
+      "Wait for a client inquiry",
+      403,
+    );
+    const commission = env.COMMISSION_PERCENT === "10" ? 10 : 0;
+    check(!commission || b.acceptFee, "Accept the provider fee");
+    const o = await Order.create({
+      kind: "service",
+      custom: true,
+      title: l.title,
+      gigID: id,
+      sellerID: me._id,
+      buyerID: to,
+      receipt,
+      scope: str(b.scope, 5, 2500),
+      ...quote(b),
+      commission,
+      used: 0,
+      paid: "Unrecorded",
+      status: "Pending",
+      history: [
+        {
+          _id: newId(),
+          by: me._id,
+          action: "Custom quote sent",
+          at: new Date(),
+        },
+      ],
+    });
+    await notify(to, "Custom quote • " + o.title, "/order/" + o._id, "quote");
+    return o;
+  });
+  res.json({ id: order._id });
+});
 api.post("/order", async ({ body: b, me }, res) => {
   const receipt = me._id + ":" + str(b.key, 8, 80);
   const [existing] = await Order.list("doc->>'receipt'=?", receipt);
@@ -842,24 +1004,11 @@ api.post("/order", async ({ body: b, me }, res) => {
   const l = await Listing.get(str(b.listing, 24, 24));
   check(active(l) && l.userID !== me._id, "Listing unavailable", 409);
   check(allowed(me, await User.get(l.userID)), "New orders unavailable", 403);
-  if (l.urgent)
-    check(
-      fit(me, l),
-      "Set matching skills, location and availability in Profile first",
-      409,
-    );
-  if (l.kind === "request")
-    check(
-      !(
-        await Order.list(
-          "doc->>'gigID'=? AND doc->>'sellerID'=? AND doc->>'status'='Pending'",
-          l._id,
-          me._id,
-        )
-      ).length,
-      "You already sent an offer",
-      409,
-    );
+  requireRole(me, l.kind === "service" ? "client" : "provider");
+  if (l.urgent) {
+    const reason = quickGate(me, l, await schedule(me._id));
+    check(!reason, reason, 409);
+  }
   const service = l.kind === "service",
     p = service ? l.packages.find((p) => p._id === b.package) : b;
   check(p, "Select a package");
@@ -867,18 +1016,58 @@ api.post("/order", async ({ body: b, me }, res) => {
     sellerID = service ? l.userID : me._id;
   if (!service && env.COMMISSION_PERCENT === "10")
     check(b.acceptFee, "Please accept the provider fee");
+  const note = l.urgent
+    ? str(b.scope || "I can deliver the posted scope.", 1, 500)
+    : str(b.scope, 5, 2500);
   const scope =
-    (service ? p.title + " • " + p.shortDesc : l.description) +
-    "\n" +
-    str(b.scope, 5, 2500);
+    (service ? p.title + " • " + p.shortDesc : l.description) + "\n" + note;
   const o = await transaction(async () => {
     const current = await Listing.get(l._id, true);
+    const [replay] = await Order.list("doc->>'receipt'=?", receipt);
+    if (replay) return replay;
+    if (!service)
+      check(
+        !(
+          await Order.list(
+            "doc->>'gigID'=? AND doc->>'sellerID'=? AND doc->>'status'='Pending'",
+            l._id,
+            me._id,
+          )
+        ).length,
+        "You already sent an offer",
+        409,
+      );
+    const provider = await User.get(sellerID, true);
+    check(
+      allowed(provider, await User.get(buyerID)),
+      "Account unavailable",
+      403,
+    );
+    if (l.urgent)
+      check(
+        !quickGate(provider, current, await schedule(sellerID)),
+        "No longer eligible",
+        409,
+      );
+    if (b.posted === true)
+      check(l.urgent && +b.price === l.price, "Posted price changed", 409);
+
     check(
       active(current) && current.updatedAt === l.updatedAt,
       "Listing changed. Refresh and try again.",
       409,
     );
-    return Order.create({
+    const order = await Order.create({
+      urgent: !!l.urgent,
+      duration: l.duration,
+      end: l.end,
+      version: l.version || 1,
+      package: service ? p : undefined,
+      eta: l.urgent
+        ? str(b.eta || "At the requested start", 2, 100)
+        : undefined,
+      posted: !!l.urgent && +b.price === l.price,
+
       commission: env.COMMISSION_PERCENT === "10" ? 10 : 0,
       used: 0,
       paid: "Unrecorded",
@@ -886,7 +1075,7 @@ api.post("/order", async ({ body: b, me }, res) => {
       area: l.area,
       city: l.city,
       remote: l.remote,
-      offer: service ? undefined : str(b.scope, 5, 2500),
+      offer: service ? undefined : note,
       receipt,
       gigID: l._id,
       kind: l.kind,
@@ -905,36 +1094,54 @@ api.post("/order", async ({ body: b, me }, res) => {
         },
       ],
     });
+    if (!service && b.sample) {
+      order.sample = await asset(me._id, b.sample, order._id);
+      await Order.save(order);
+    }
+    await notify(
+      l.userID,
+      (service
+        ? "Order request"
+        : l.urgent
+          ? order.posted
+            ? "Posted price accepted"
+            : "Counteroffer"
+          : "New proposal") +
+        " • " +
+        order.title,
+      service ? "/order/" + order._id : "/item/" + l._id,
+      "offer",
+    );
+    return order;
   });
-  await notify(
-    l.userID,
-    (service ? "Order request • " : "New offer • ") + o.title,
-    "/order/" + o._id,
-  );
   res.json({ id: o._id });
+});
+api.post("/shortlist/:id", async ({ me, params, body }, res) => {
+  const o = await Order.get(params.id);
+  check(
+    o?.buyerID === me._id && o.status === "Pending" && o.kind === "request",
+    "Not a pending offer",
+    409,
+  );
+  o.shortlisted = body.on === true;
+  await Order.save(o);
+  res.json({});
 });
 api.post("/order/:id", async ({ body: b, params, me }, res) => {
   const o = await Order.get(params.id);
   check(participant(o, me._id), "Order unavailable", 404);
   const buyer = o.buyerID === me._id,
-    recipient = o.kind === "service" ? !buyer : buyer;
+    recipient = o.kind === "service" && !o.custom ? !buyer : buyer;
   let change = {},
     a = b.action,
     s = o.status,
     text = str(b.text || "", 0, 2200),
     file = "";
+  if (a === "Accept" && s === "Active" && recipient)
+    return res.json({ id: o._id });
   if (a === "Accept" && s === "Pending" && recipient) {
     if (!buyer && o.commission)
       check(b.acceptFee, "Please accept the provider fee");
-    const l = await Listing.get(o.gigID),
-      seller = await User.get(o.sellerID);
-    check(
-      active(l) &&
-        allowed(seller, await User.get(o.buyerID)) &&
-        (!l.urgent || fit(seller, l)),
-      "Listing or provider unavailable",
-      409,
-    );
     change = {
       status: "Active",
       due: new Date(
@@ -973,13 +1180,50 @@ api.post("/order/:id", async ({ body: b, params, me }, res) => {
     check(text.length >= 5, "Explain the issue");
     change.status = "Disputed";
   } else if (a === "Review" && buyer && s === "Completed" && !o.review) {
+    check(
+      !hasContact(text),
+      "Remove contact details before posting your review",
+    );
     change.review = {
       star: number(b.star, 1, 5),
       description: str(text, 5, 800),
     };
   } else check(false, "Action unavailable. Refresh the order.", 409);
   await transaction(async () => {
-    const current = await Order.get(o._id);
+    const l = a === "Accept" ? await Listing.get(o.gigID, true) : null;
+    const current = await Order.get(o._id, true);
+    if (a === "Accept" && current.status === "Active") return;
+    if (a === "Accept") {
+      const ids = [o.sellerID, o.buyerID].sort();
+      const parties = new Map();
+      for (const id of ids) parties.set(id, await User.get(id, true));
+      const provider = parties.get(o.sellerID),
+        owner = parties.get(o.buyerID);
+      check(
+        active(l) &&
+          allowed(provider, owner) &&
+          l.userID === (o.kind === "request" ? me._id : o.sellerID) &&
+          current.price === o.price &&
+          (!b.price || +b.price === current.price),
+        "Terms or availability changed",
+        409,
+      );
+      if (o.custom) requireRole(owner, "client");
+      if (o.kind === "request") {
+        check(
+          (current.version || 1) === (l.version || 1) &&
+            (!o.posted || l.price === o.price),
+          "Job terms changed",
+          409,
+        );
+        if (l.urgent)
+          check(
+            !quickGate(provider, l, await schedule(provider._id)),
+            "Provider unavailable",
+            409,
+          );
+      }
+    }
     check(
       current.updatedAt === o.updatedAt &&
         current.status === o.status &&
@@ -988,25 +1232,12 @@ api.post("/order/:id", async ({ body: b, params, me }, res) => {
       409,
     );
     if (a === "Accept" && o.kind === "request") {
-      const l = await Listing.get(o.gigID, true);
-      check(active(l) && !l.awarded, "This brief was already awarded", 409);
+      check(!l.awarded && active(l), "This brief was already awarded", 409);
       l.awarded = o._id;
       l.open = false;
       await Listing.save(l);
-      for (const bid of await Order.list(
-        "doc->>'gigID'=? AND id<>? AND doc->>'status'='Pending'",
-        o.gigID,
-        o._id,
-      )) {
-        bid.status = "Declined";
-        await Order.save(bid);
-        await Notice.create({
-          user: bid.sellerID,
-          text: "Another offer was selected • " + o.title,
-          path: "/order/" + bid._id,
-          seen: false,
-        });
-      }
+      await retire(l, "Another offer was selected", o._id);
+      afterCommit(broadcast);
     }
     Object.assign(current, change);
     current.history.push({
@@ -1024,14 +1255,23 @@ api.post("/order/:id", async ({ body: b, params, me }, res) => {
         target: "order/" + o._id,
         reason: text,
       });
+    const label =
+      a === "Cancel"
+        ? recipient
+          ? "Declined"
+          : "Withdrawn"
+        : a === "Accept"
+          ? "Hired"
+          : a;
+    if (a === "Dispute" && env.ADMIN_ID)
+      await notify(env.ADMIN_ID, "New order dispute", "/admin", "dispute");
+    await notify(
+      buyer ? o.sellerID : o.buyerID,
+      label + " • " + o.title,
+      "/order/" + o._id,
+      label,
+    );
   });
-  if (a === "Dispute" && env.ADMIN_ID)
-    await notify(env.ADMIN_ID, "New order dispute", "/admin");
-  await notify(
-    buyer ? o.sellerID : o.buyerID,
-    a + " • " + o.title,
-    "/order/" + o._id,
-  );
   res.json({});
 });
 api.use((req, res) => res.status(404).json({ error: "Unknown route" }));

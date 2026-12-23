@@ -2,6 +2,19 @@
 
 An installable Zimbabwean freelance marketplace with a React client, Express API and a choice of Supabase PostgreSQL or local SQLite. One account can buy and sell. The live database starts empty. Tests create their own temporary databases.
 
+## Launch the marketplace with Supabase
+
+[Deploy to Render](https://render.com/deploy?repo=https://github.com/Tendai17/basabloom) uses this repository’s render.yaml. It requests a free web service. Check Render’s plan before creating it. Free services can sleep between visits. Use an always-on host when continuous availability matters.
+
+1. In the [Supabase project dashboard](https://supabase.com/dashboard/project/dqrslpbsbtnfjoaneewz), choose **Connect**, select **Session pooler**, then copy the **URI** on port **5432**. Leave the password placeholder unchanged.
+2. Open the Render deployment link, sign in with GitHub and select this repository if prompted. Enter a Blueprint name such as BasaBloom.
+3. Paste the copied URI into **SUPABASE_SESSION_POOLER**. Put the actual database password into **SUPABASE_DB_PASSWORD** exactly as it is, without URL encoding. Keep passwords out of GitHub, browser code, screenshots and chat.
+4. Apply the blueprint. When the service is Live, open its **onrender.com** address. Check that adding `/healthz` to that address returns `{"ok":true,"database":"postgresql"}`. Test signup on a second device.
+
+The blueprint pins the public project URL, generates a stable signing secret and uses Render’s HTTPS origin. The Docker entry point validates the pooler template, encodes the password and creates the private basabloom schema on its first run. Existing installations keep their tables. Startup stops on a database error. This path assumes a new project or an existing BasaBloom schema. If you have SQLite records to move, use the migration instructions below **before** deploying. Offline Pages documents remain in each browser. Future application releases require a manual deployment in Render.
+
+For other hosts use the complete private `postgresql://` URI as SUPABASE_DB_URL and follow the manual installation steps below. The public `https://` project URL alone cannot connect a PostgreSQL client.
+
 ## Open BasaBloom
 
 [Open the public PWA](https://tendai17.github.io/basabloom/). The [service directory](https://tendai17.github.io/basabloom/services/) covers skills, not verified provider listings. Create a [brief](https://tendai17.github.io/basabloom/brief/) or [service card](https://tendai17.github.io/basabloom/sell/), save it and send the link directly to a contact. Providers can reply with a linked quote. Save replies in the original browser to compare them on the brief. The [workspace](https://tendai17.github.io/basabloom/workspace/) tracks documents and their status. Download branded PDF copies for your records.
@@ -38,14 +51,48 @@ The server selects PostgreSQL when SUPABASE_DB_URL is set. Otherwise it uses SQL
 
 To exercise the PostgreSQL test suite, set BLOOM_TEST_PG to a disposable local PostgreSQL maintenance URI using 127.0.0.1, database postgres and a login with CREATEDB permission. Tests create and drop randomly named databases. Never use a live project for fixtures. Without BLOOM_TEST_PG, tests use isolated SQLite files and skip the cross-database migration test.
 
-## Marketplace
+## Full marketplace
 
-1. Register and complete Profile. Choose your categories, comma-separated skills, city, optional service suburb, remote preference, availability and matching alerts. Add up to eight portfolio images. Use Workspace to toggle availability.
-2. Publish a service with one to three packages. Prices are whole USD. Each package specifies scope, days and revisions. A different account can request a package. Orders retain the agreed terms after edits.
-3. Clients can post a custom brief or choose Find someone now. Timed requests close at the specified Harare time. On-site requests match available providers in the same city, prioritising the same suburb. Remote requests require remote availability. Matching uses categories and overlapping skills when supplied. Availability is self-reported. No GPS tracking or calendar sync is used. Keep precise addresses out of public listings.
-4. Compare offers on the brief and open an offer to accept. Only one offer can win. Timed delivery deadlines run from the scheduled start. For service orders, the provider accepts. Messages and order notifications update via server-sent events, with periodic refresh as a fallback.
-5. Deliver notes, secure links, an image or a PDF up to 5 MB. Only the parties to an order can access its private delivery files. Images are re-encoded. PDFs are downloads and need malware screening before opening. Clients can request revisions, approve and leave one review. Use the order to raise a dispute. Moderators can resume or cancel work and record the reason. They cannot reverse a transfer.
-6. Payment records include a CSV export. A client can record payment made directly to a provider, then the provider checks their own account and confirms receipt. These statements do not move money. Paynow is a separate checkout path for configured providers.
+Run the Express build at the root of its own origin. The React app shares one HTTP-only session between both roles. A new user chooses [I offer services](http://127.0.0.1:4173/join/provider) or [I need a service](http://127.0.0.1:4173/join/client). Continue, Back and Save and exit persist role-specific onboarding steps on the account. Use More → Profile to edit a role, add another or manage alerts. A completed provider profile remains public when switching to hiring. The client card separately presents hiring details. Keep personal contact details out of descriptions, photos and attachments.
+
+- **Find Work** offers ranked standard jobs, an unrestricted All Jobs tab and a Quick Jobs tab with optional Matches me. Standard bids do not require matching skills or availability. Providers can save jobs, set a 5–480 minute availability session, adjust areas, pause, extend, withdraw proposals or pass on individual Quick Jobs. Sessions use server time and end even if a device goes offline. They express a commitment to be available until the selected time. They do not track an open browser tab or GPS location.
+- **Hire** offers the service catalogue, a provider directory and the Standard or Quick job composer. Save draft keeps one text draft per listing kind. Reattach images after returning. The job owner can invite a provider to an open standard brief from the provider’s profile. A service buyer can request a package or send an inquiry. After an inquiry the provider can send a private custom quote in the conversation. Custom quotes require the buyer’s approval.
+- **Live matches** shows the actual job, offer window and responses. Choose a price or send a counter with an ETA. Only the client’s confirmation starts work. The start window describes flexibility around the agreed start. Scheduling checks use the stated start and duration, with ETA as a note. Offer closing time defaults to start. The database transaction rechecks authority, job status, price, expiry, provider session, blocks and conflicts. It accepts one offer and closes competitors. Editing, switching modes or pausing a request cancels pending proposals. Reposting reuses the same ID. Accepted terms live on the order and cannot be revised by editing a listing.
+- **Orders** retains private delivery, revisions, disputes, payment records, reviews and message history. Public ratings use completed orders. Files attached as proposal samples and delivery files require participant access. Job reference images, covers and portfolio items are public. Only upload material intended for that audience. Check PDFs before opening. There is no automatic money movement.
+- **Alerts** are stored in the database, including read state and links. SSE refreshes the signed-in session after committed changes. Reconnect fetches current state and polling continues during stream outages. Daily means at most the first matching standard alert per Harare calendar day. Quick alerts have a separate switch. Turning off offer notifications suppresses email and push for offers and expiry, while the in-app activity record remains available. Sound starts off. Generic push previews reveal no private content. Device and mail delivery are best effort. An open browser can still browse jobs without granting permission.
+
+### Matching and optional writing assistant
+
+The deterministic ranking in server/domain.js weights skills and semantic similarity at 45%, category at 20%, area or remote compatibility at 15%, start time at 10% and starting rate at 10%. Missing optional signals are excluded from the denominator. Ties use publication time and ID. Reviews, names and photos do not affect rank. Quick Job eligibility requires a completed active provider role, compatible work mode, a matching town or service area for on-site work, a compatible schedule, relevant skills or category, and an open offer window. Manual service areas use comma-separated town or suburb names. Remote matching ignores towns. Shared labels and aliases live in shared/skills.js.
+
+The app works without AI credentials. For the optional OpenAI-compatible adapter in server/assist.js, set AI_API_KEY on the server and optionally AI_BASE_URL, AI_MODEL and AI_EMBEDDING_MODEL as in .env.example. The endpoint must accept HTTPS Chat Completions JSON mode and optionally embeddings. Restart the server. In provider setup or the job composer, type a short description, opt in and choose Get suggestions. Review each suggestion separately. Keep confidential details out of the helper. Only the entered snippet is sent with the task and allowed vocabulary. Common contact and address patterns force local suggestions. Pattern checks cannot guarantee detection of all personal details. No account record or exact location is supplied by the app.
+
+The limit is eight requests per signed-in account per minute, with a seven-second timeout per external call. Invalid outputs, missing keys and failures fall back to labelled local suggestions. Valid suggestions and optional embeddings for approved taxonomy terms use bounded in-process caches. Only terms with cached vectors contribute semantic similarity. Custom skills always support deterministic matching. Model output never overrides eligibility or submits a form. Review provider pricing, privacy settings and retention before enabling external processing.
+
+### Upgrade and rollback
+
+1. Back up the application version, database and signing key. Stop writes during cutover. For SQLite run `npm run backup -- /private/path/pre-upgrade.sqlite` with the correct DATA_DIR. For PostgreSQL use a verified provider snapshot or encrypted dump of the basabloom schema and test restoration.
+2. Use Node 24.2+ and run `npm ci` then `npm run build`. For an existing installation point the maintenance environment to the correct DATA_DIR or PostgreSQL session pooler URI and run `npm run upgrade`. The command is repeatable. SQLite also installs these indexes at startup. Existing PostgreSQL installations need the schema owner for server/upgrade.sql. New PostgreSQL imports include that file. Do not run the initial importer against an existing schema. Without SUPABASE_DB_URL the upgrade targets SQLite.
+3. No destructive record conversion is required. Existing JSON documents keep their IDs. Missing roles need explicit setup before new publishing, proposals or bookings. Old availability flags cannot start a live session. Previously agreed orders, messages, reviews, sessions, portfolio items and public URLs remain usable. Unique pending-offer indexes can reject historic duplicates. Investigate conflicts with the database owner before retrying. Do not delete rows automatically.
+4. Restart with the normal runtime account. Verify health, a previous session and order, and the smoke test below. If rollback is needed, stop writers. Before new writes restore the previous build, key and pre-upgrade backup to a fresh database location, verify it and switch back. After new writes, reconcile all new orders and payment history before restoring. Never point two active writers at divergent copies.
+
+### Deploy the full application from GitHub
+
+One practical route is a single Render Web Service built from this repository with Supabase PostgreSQL.
+
+1. Put this source version on the intended GitHub branch. Create or select the PostgreSQL project. Follow **Move to Supabase PostgreSQL** for a fresh setup or the upgrade section above for an existing schema. Perform the migration from a trusted maintenance environment with database access. The HTTPS Supabase project URL cannot be used as a database URI.
+2. Connect that branch in Render, select the Docker runtime and the root Dockerfile. Use one always-on instance. Configure HOST=0.0.0.0, the assigned PORT, NODE_ENV=production, TRUST_PROXY=1 behind one trusted proxy, a stable JWT_SECRET and the server-only SUPABASE_DB_URL. Set ORIGIN to the final public HTTPS origin without a trailing slash. Set the health check to /healthz. Keep automatic deploys disabled during database cutover.
+3. Confirm HTTPS, secure cookies, private asset access and a health response reporting postgresql. Ensure /api/events stays open without proxy buffering or caching, including the 20-second keepalive. Use the browser network panel to check event delivery. Avoid additional proxies unless their forwarded headers and streaming settings are configured. Optional AI, SMTP, VAPID and Paynow settings are described here and below. No optional credential is needed for the core order flow.
+4. After verifying the live origin, run `MARKETPLACE_URL=https://your-service.example npm run build:pages` with the actual origin in the shell. Include only the public origin. This build deliberately ignores secret .env files. Commit the regenerated route HTML, site assets and sw.js to the Pages publishing branch. Without MARKETPLACE_URL the public build explains its offline features. Shared Pages documents stay separate from marketplace accounts.
+
+### Two-device smoke test
+
+On a staging server use fresh test accounts and leave payments, mail and push disconnected. Use distinct browser profiles if you only have one device.
+
+1. On device A join as a provider. Complete the profile for event photography in Harare, choose Both and add Harare as a service area. Select Quick alerts. Open Find Work, go available for an hour and open Quick Jobs.
+2. On device B join as a client, choose individual hiring, complete setup and select Find someone now. Post a photography job in Avondale, Harare with a future Harare start, a proposed amount and a closing time before the start.
+3. Check that A receives an alert and sees the card without refreshing. Reply at the posted price or counter. B should see the offer and be able to send a message. Confirm hire once. Both devices should open the same order, with no second provider confirmation.
+4. On A submit delivery notes. On B request a revision if included, approve final delivery and leave a review. Check the alerts and reload both devices. Do not initiate payment in this test.
 
 ## Install on a phone
 
@@ -75,12 +122,12 @@ Commission defaults to zero. After commercial and legal approval, set COMMISSION
 
 ## Verification and operating limits
 
-Run npm test for the API, payment protocol and restart tests. For browser coverage install Chromium using npx playwright install chromium and set BROWSER_TEST=1 before npm test. BROWSER_PATH can point to a system Chromium. On Linux with Chromium installed, run
+Set BLOOM_SHOTS to a private output directory to capture both portals and live matching at 360, 390, 768 and 1440 pixels. Run npm test for the API, payment protocol and restart tests. For browser coverage install Chromium using npx playwright install chromium and set BROWSER_TEST=1 before npm test. BROWSER_PATH can point to a system Chromium. On Linux with Chromium installed, run
 
 ```sh
 BROWSER_PATH=/usr/bin/chromium npm run test:browser
 ```
 
-The browser suite covers mobile publishing, editing, timed matching, offline reload and multi-account delivery. Payment tests use signed fixtures with no live transfer. Test SMTP, device push, the payment gateway and supported physical devices with your deployment settings. Before public onboarding, establish support staffing, identity checks, privacy and dispute terms, upload scanning, backups, monitoring and local compliance. The API returns the catalogue and current user's history together. Plan pagination, dedicated file storage and delivery queues before large-scale use.
+The browser suite covers mobile publishing, editing, timed matching, offline reload and multi-account delivery. Payment tests use signed fixtures with no live transfer. Test SMTP, device push, the payment gateway and supported physical devices with your deployment settings. Before public onboarding, establish support staffing, identity checks, privacy and dispute terms, upload scanning, backups, monitoring and local compliance. Directory feeds use 12 results per page and alerts use 50. The server still computes matches from the catalogue in memory and returns the participant’s order and message history. Before scaling, move filtering and scheduling work into database queries, paginate private histories and introduce a shared event transport and a retry queue for external delivery.
 
 The original upload credited Zuhed Shaikh (2023). The hero portrait is generated brand artwork and does not represent a registered provider. Fonts and interface icons come from the packages listed in package.json.

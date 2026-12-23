@@ -1,3 +1,4 @@
+import { provider, individual, finish } from "./roles.js";
 import { prepareTestDatabase } from "./postgres.js";
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -6,7 +7,7 @@ import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { fit } from "../server/domain.js";
+import { relevance, quickGate } from "../server/domain.js";
 
 import bcrypt from "bcryptjs";
 import { once } from "node:events";
@@ -125,9 +126,9 @@ test("matching respects availability, location and synonyms", () => {
     city: "Mutare",
     skills: ["logo design"],
   };
-  assert.equal(fit(u, { ...request, skills: ["logo"] }).score, 100);
-  assert.equal(fit(u, { ...request, remote: false }), null);
-  assert.equal(fit({ ...u, available: false }, request), null);
+  assert.equal(relevance(u, { ...request, skills: ["logo"] }).score, 100);
+  assert.ok(quickGate(u, { ...request, remote: false }));
+  assert.ok(quickGate({ ...u, available: false }, request));
 });
 test("accounts and profile", async () => {
   for (const [i, who] of [a, b, c].entries())
@@ -138,16 +139,20 @@ test("accounts and profile", async () => {
       email: i + "@example.org",
       city: "Harare",
     });
-  await b("profile", {
-    username: "Baker",
-    description: "",
-    city: "Harare",
-    skills: "Logo design",
-    available: true,
-    alerts: true,
-    remote: true,
-    categories: ["Design"],
-  });
+  await a("listing", request, 403);
+  await a("onboarding/client", finish(individual));
+  await b("onboarding/provider", finish({ ...provider, display: "Baker" }));
+  await b("availability", { available: true });
+  await c(
+    "onboarding/provider",
+    finish({
+      ...provider,
+      display: "Other",
+      skills: ["writing"],
+      categories: ["Writing"],
+      services: "Writing",
+    }),
+  );
   assert.equal((await guest()).users[0].email, undefined);
 });
 test("provider portfolio and private account preferences", async () => {
@@ -313,7 +318,7 @@ test(
       let p = await browser.newPage({ viewport: { width: 390, height: 844 } });
       p.setDefaultTimeout(5500);
       p.on("pageerror", (e) => console.log(e.message));
-      await p.goto(url + "/join");
+      await p.goto(url + "/join/provider");
       const fill = (n, v) => p.locator('[name="' + n + '"]').fill(v);
       for (let [n, v] of Object.entries({
         username: "Studio 3",
@@ -323,7 +328,18 @@ test(
       }))
         await fill(n, v);
       await p.getByText("Create account", { exact: true }).click();
-      await p.waitForURL("**/work");
+      await p.waitForURL("**/onboard/provider");
+      for (const [role, values] of [
+        ["client", individual],
+        ["provider", provider],
+      ]) {
+        const r = await p.request.post(root + "onboarding/" + role, {
+          data: finish(values),
+          headers: { "X-Bloom": "1" },
+        });
+        assert.ok(r.ok());
+      }
+      await p.goto(url + "/work");
       await p
         .locator("main")
         .getByText("List a service", { exact: true })
@@ -374,7 +390,7 @@ test(
       await fill("start", "2099-01-01T10:00");
       await p.getByText("Publish", { exact: true }).click();
       await p.waitForURL("**/item/*");
-      await p.getByText("Available matches").waitFor();
+      await p.getByText(/Available matches/).waitFor();
       assert.equal(await p.evaluate(() => document.body.scrollWidth), 390);
       await p.goto(url + "/browse?q=logo");
       await p.getByText("A new logo", { exact: true }).waitFor();
@@ -400,15 +416,8 @@ test(
 );
 
 test("provider review queue and badge", async () => {
-  await b("profile", {
-    username: "Baker",
-    city: "Harare",
-    skills: "logo design",
-    categories: ["Design"],
-    available: true,
-    remote: true,
-    description: "Brand designer based in Harare",
-  });
+  await b("onboarding/provider", finish({ ...provider, display: "Baker" }));
+  await b("availability", { available: true });
   await b("verification", {});
   const staff = actor();
   await staff("auth", {
@@ -444,7 +453,7 @@ test(
         await page
           .getByRole("button", { name: "Sign in", exact: true })
           .click();
-        await page.waitForURL("**/work");
+        await page.waitForURL(/\/(hire|find)$/);
         return page;
       }
       const client = await login("0@example.org"),
@@ -468,7 +477,7 @@ test(
       await provider.locator("[name=scope]").fill("Design handover at ten");
       await provider.locator("[name=price]").fill("75");
       await provider.locator("[name=deliveryTime]").fill("1");
-      await provider.getByText("Submit proposal", { exact: true }).click();
+      await provider.getByText("Counteroffer", { exact: true }).click();
       await provider.waitForURL("**/order/*");
       await customer.getByText("Review offer", { exact: true }).click();
       await customer.getByText("Accept", { exact: true }).click();
