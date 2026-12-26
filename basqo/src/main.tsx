@@ -76,6 +76,7 @@ type Person = {
 };
 type State = {
   local: boolean;
+  privateStage: boolean;
   now: number;
   me:
     | (Person & {
@@ -659,13 +660,19 @@ function Auth({ mode }: { mode: string }) {
         join
           ? "Hire and offer services with one free account."
           : verify
-            ? s.local
+            ? s.local || s.privateStage
               ? "Private test environment. Use the preview code below with a test email."
               : "Check your inbox for your single-use code."
             : undefined
       }
     >
       <div className="card stack">
+        {s.privateStage && (
+          <small>
+            Private staging · Use an alias ending in @example.org and a unique
+            password. Codes appear here for practice only. No email is sent.
+          </small>
+        )}
         {s.local && (
           <small>
             Private preview · Use a test email and a unique test password. No
@@ -732,7 +739,7 @@ function Auth({ mode }: { mode: string }) {
           <Link to="/login">Already registered? Sign in</Link>
         ) : (
           <>
-            <Link to="/recover">Forgot password?</Link>
+            {!s.privateStage && <Link to="/recover">Forgot password?</Link>}
             <Link to="/join">Create an account</Link>
           </>
         )}

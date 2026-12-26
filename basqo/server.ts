@@ -1,26 +1,27 @@
 import express, { type Request, type Response } from "express";
 import helmet from "helmet";
 import { rateLimit } from "express-rate-limit";
-import { randomBytes, createHmac } from "node:crypto";
+import { randomBytes, createHmac, timingSafeEqual } from "node:crypto";
 import { resolve } from "node:path";
 import { z } from "zod";
 import argon from "argon2";
 import { verify } from "otplib";
 import nodemailer from "nodemailer";
 import sharp from "sharp";
-import { connect, env, local } from "./connection.ts";
+import { connect, env, local, privateStage } from "./connection.ts";
 import { match, transition, type Terms, type Profile } from "./src/shared.ts";
 import { documentPDF } from "./pdf.ts";
 const port = Number(env.PORT || 3000),
-  origin = env.ORIGIN || "http://localhost:" + port;
+  origin = env.ORIGIN || env.RENDER_EXTERNAL_URL || "http://localhost:" + port;
 if (
   !env.SESSION_KEY ||
   env.SESSION_KEY.length < 32 ||
   (!local &&
     (!origin.startsWith("https://") ||
       new URL(origin).origin !== origin ||
-      !env.SMTP_URL ||
-      !env.MAIL_FROM ||
+      (privateStage
+        ? (env.STAGING_ACCESS_KEY?.length || 0) < 32
+        : !env.SMTP_URL || !env.MAIL_FROM) ||
       env.ISOLATED_STAGING !== "true"))
 )
   throw Error(
@@ -40,7 +41,8 @@ const cookie = (r: Response, value: string) =>
     sameSite: "lax",
     maxAge: value ? 1209600000 : 0,
   });
-const mail = local ? null : nodemailer.createTransport(env.SMTP_URL!);
+const mail =
+  local || privateStage ? null : nodemailer.createTransport(env.SMTP_URL!);
 const text = z.string().trim().min(1).max(160),
   long = text.max(6000).or(z.string().trim().min(1).max(6000)),
   optional = z.string().trim().max(1000).default("");
@@ -116,6 +118,39 @@ app.get("/readyz", async (_r, res) => {
   await pool.query("select id from accounts limit 1");
   res.send("ready");
 });
+// Only Render health checks are public on the separate staging deployment.
+if (privateStage) {
+  const expected = Buffer.from(
+    digest(
+      "Basic " +
+        Buffer.from("basqo:" + env.STAGING_ACCESS_KEY).toString("base64"),
+    ),
+  );
+  app.use(
+    rateLimit({ windowMs: 60000, limit: 20, skipSuccessfulRequests: true }),
+    (r, res, next) => {
+      res.set("Cache-Control", "private,no-store");
+      if (
+        !timingSafeEqual(
+          Buffer.from(digest(r.get("authorization") || "")),
+          expected,
+        )
+      ) {
+        res.set(
+          "WWW-Authenticate",
+          'Basic realm="Basqo staging", charset="UTF-8"',
+        );
+        res
+          .status(401)
+          .send(
+            "Private staging. Use the access key in your Render environment.",
+          );
+        return;
+      }
+      next();
+    },
+  );
+}
 app.use(
   "/api",
   (_r, res, next) => {
@@ -201,7 +236,7 @@ app.use("/api", async (r, res) => {
         user,
         purpose,
       );
-      if (!local)
+      if (mail)
         await rows(
           "insert into outbox(email,payload) values($1,$2)",
           email,
@@ -210,7 +245,10 @@ app.use("/api", async (r, res) => {
       return {
         sent: true,
         code:
-          local && (purpose === "verify" || env.TEST_DB === "1")
+          (local && (purpose === "verify" || env.TEST_DB === "1")) ||
+          (privateStage &&
+            purpose === "verify" &&
+            email.endsWith("@example.org"))
             ? code
             : undefined,
       };
@@ -249,6 +287,18 @@ app.use("/api", async (r, res) => {
       if (resource === "resend" && uid && !me.verified)
         return sendCode(uid, me.email, "verify");
       const email = z.email().max(254).parse(b.email).toLowerCase();
+      if (privateStage) {
+        ensure(
+          email.endsWith("@example.org"),
+          "Private staging accepts @example.org addresses only.",
+          400,
+        );
+        ensure(
+          resource !== "recover",
+          "Email recovery is disabled on private staging.",
+          403,
+        );
+      }
       const account = await one(
         "select * from accounts where email=$1 and active",
         email,
@@ -298,6 +348,7 @@ app.use("/api", async (r, res) => {
       const base = {
         me: me || null,
         local,
+        privateStage,
         posts: publicView,
         people,
         reviews,
@@ -1076,7 +1127,22 @@ async function worker() {
     await pool.query("delete from outbox where attempts>=5 and due<now()");
   }
 }
-await pool.query("select id from accounts limit 1");
+try {
+  await pool.query("select id from accounts limit 1");
+} catch (error) {
+  const code = (error as { code?: string }).code;
+  const message = error instanceof Error ? error.message : "";
+  const category = /tenant or user not found/i.test(message)
+    ? "Unknown pooler tenant"
+    : /password authentication/i.test(message)
+      ? "Database login rejected"
+      : /timeout/i.test(message)
+        ? "Database timeout"
+        : "Database unavailable";
+  console.error(category, code?.match(/^[A-Z0-9_]+$/)?.[0] || "");
+  process.exit(1);
+}
+pool.on("error", () => console.error("PostgreSQL connection interrupted"));
 setInterval(
   () => worker().catch(() => console.error("Background task failed")),
   5000,
