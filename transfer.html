@@ -1,0 +1,25 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>BasaBloom document transfer</title>
+<style>body{font:18px/1.55 system-ui;color:#211d35;max-width:36em;margin:8% auto;padding:1em}button,input{font:inherit;padding:.7em}button{border:0;border-radius:12px;background:#5936df;color:white}</style>
+<h1>Transfer documents</h1><p>This tool works on your existing BasaBloom device. Exports include saved briefs, quotes, selections and services. Keep the file private. Notes and account details stay here.</p>
+<button id="export">Download validated JSON</button>
+<h2>Restore from a file</h2><label>Choose an export <input type="file" accept=".json" id="backup"></label><p id="status" role="status"></p>
+<script type="module">
+import {allRecords,saveRecord,download,validate} from './client/records.js'
+const status=document.getElementById('status')
+document.getElementById('export').onclick=()=>{
+const docs=allRecords().map(r=>validate(r.doc))
+if(!docs.length){status.textContent='No valid saved documents on this device.';return}
+if(confirm('Download '+docs.length+' documents to this device?'))download('BasaBloom.json',new Blob([JSON.stringify(docs)],{type:'application/json'}))
+}
+document.getElementById('backup').onchange=async e=>{
+try{
+const file=e.target.files[0]
+if(!file||file.size>2000000)throw Error('Choose an export under 2 MB.')
+const docs=JSON.parse(await file.text()).map(validate)
+if(!confirm('Restore '+docs.length+' documents? Conflicting IDs will be skipped.'))return
+let count=0
+for(const doc of docs)try{saveRecord(doc);count++}catch{}
+status.textContent=count+' saved or already present. '+(docs.length-count)+' skipped.'
+}catch{status.textContent='Cannot restore this file. Check its format and size.'}
+}
+</script></html>
