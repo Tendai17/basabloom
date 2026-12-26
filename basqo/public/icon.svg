@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Basqo">
+<rect width="512" height="512" rx="118" fill="#5936df"/>
+<g transform="translate(96 88) scale(8)">
+<path d="M6 4v20a14 14 0 1 0 14-14" stroke="#fff" stroke-width="8" stroke-linecap="round" fill="none"/>
+<path d="m14 27 6-9 6 5-6 9z" fill="#e4fa93"/>
+</g></svg>
