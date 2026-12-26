@@ -1,16 +1,20 @@
 # Basqo · Find help. Find work.
 
-Private review build for Zimbabwe. This directory runs independently of the root BasaBloom project. The root Pages app, legacy server, workflows for deployment and data remain separate. Do not redirect Pages or enable commercial use.
+[Open Basqo on Render](https://basqo-stage.onrender.com/) · [Deployed source](https://github.com/Tendai17/basabloom/tree/f808978be715377e17e53f6181c2d1f9bffbcbfb/basqo) · [Deployment dashboard](https://dashboard.render.com/web/srv-dcnqug3tqb8s73dtkgsg)
+
+**Private staging access** — Enter `basqo` in the browser username field. Use the value of `STAGING_ACCESS_KEY` from [Render → Environment](https://dashboard.render.com/web/srv-dcnqug3tqb8s73dtkgsg/env) as the password. Keep the key private. The free service may take a minute to wake.
+
+The Docker web service runs the app and API from this folder. PostgreSQL uses a separate private Supabase schema named `basqo_stage`. Render controls deployment from the `basqo/marketplace` branch with automatic deployment disabled. No real email or payments. This is a private review build for Zimbabwe. This directory runs independently of the root BasaBloom project. The root Pages app, legacy server, workflows for deployment and data remain separate. Do not redirect Pages or enable commercial use.
 
 ## Try on a phone
 
-Open the authenticated Cloud preview from the owning ChatGPT account. Use test data only. Try Join free with a unique fictional email at example.org and a disposable password of 10+ characters. The local verification field is prefilled. This simulates email and does not prove ownership. Real recovery mail is disabled locally.
+Open the Render link above. Use test data only. Try Join free with a unique fictional email at example.org and a disposable password of 10+ characters. The staging verification field is prefilled. This simulates email and does not prove ownership. Real recovery mail is disabled for staging.
 
 1. Choose Post a job → Compare proposals. Complete your hiring profile, enter a sample job, preview and publish. In Account → Documents, open the brief and download its PDF.
 2. Sign out in Account. Register another test account, choose Account → Offer services, set up the provider and use Find work to propose. For quick jobs set matching areas and skills first, then go available in the provider dashboard. For packages use List a service.
 3. Sign back in as the client. Use Inbox to open the proposal and confirm. Alternatively request a package or a custom quote from Explore. The provider confirms a package and the client accepts a quote.
 4. Open Agreements. The provider starts work and submits a note. The client can request revisions or approve and review. Direct payment controls only record statements. Do not send money.
-5. Installation depends on browser and preview support. See /install. The private link requires Cloud access and the environment to remain available. It is not a public deployment or a backup.
+5. Installation depends on browser and preview support. See /install. The private link requires the staging access key. It is not a public deployment or a backup.
 
 ## Local setup
 
@@ -62,6 +66,10 @@ outbox → SMTP
 | Admin with MFA | Safety permissions and audit view |
 
 Use /api/state for the session-scoped dashboard. /api/events provides invalidation signals and polling handles disconnected clients. POST JSON uses an exact Origin, X-Basqo header and opaque HTTP-only cookie. Reuse an Idempotency-Key UUID on a retried mutation. Types, matching and allowed order transitions are in src/shared.ts. Service/job terms are JSON snapshots. Accepted work has one order per post, immutable terms and separate self-reported payment status. The API currently loads the catalogue as a single response. Add cursor pagination and a shared client/server contract before scaling.
+
+## Deployment configuration
+
+Private Render staging runs with `BASQO_STAGE=private`, `ISOLATED_STAGING=true`, the Render-provided HTTPS origin, and separate session, access and runtime secrets. It only accepts fictional addresses under example.org. Never remove the access gate to enable live use. Only the database readiness and process health endpoints bypass it. The migration generator in db/staging.ts is for a fresh namespace only. Rotate credentials in the database and Render together. For rollback, use the Render dashboard to suspend staging or restore a known compatible staging deployment, preserving the database. Production remains gated by the steps below.
 
 ## Staging and rollback runbook
 
